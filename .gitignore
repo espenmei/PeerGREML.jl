@@ -1,0 +1,44 @@
+# Generated packages and rendered README
+/dist/
+/README.html
+/README_files/
+
+# Local research results and downloaded papers
+/peer_summary_041226/
+/docs/*.pdf
+
+# Local data and analysis outputs
+*.csv
+*.tsv
+*.jld2
+*.bed
+*.bim
+*.fam
+*.pgen
+*.pvar
+*.psam
+*.vcf
+*.vcf.gz
+*.log
+slurm-*.out
+
+# Required test fixtures and vendored SnpArrays sample data
+!/test/reference/result_v2.jld2
+!/test/reference/result_v3.jld2
+!/vendor/SnpArrays/data/*.bed
+!/vendor/SnpArrays/data/*.bim
+!/vendor/SnpArrays/data/*.fam
+
+# Julia-generated files and machine-local preferences
+*.jl.cov
+*.jl.*.cov
+*.jl.mem
+LocalPreferences.toml
+!/gpu/LocalPreferences.toml
+
+# Editor, OS, and notebook files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.ipynb_checkpoints/

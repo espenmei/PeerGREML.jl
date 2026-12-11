@@ -1,0 +1,53 @@
+module PeerGREML
+
+using LinearAlgebra
+using Printf
+using Random
+using SparseArrays
+using CSV
+using JLD2
+using SnpArrays
+
+export Phenotypes
+export Kernel, GenomicKernel, DenseGenomicKernel, IdentityKernel, relationship
+export GRM, build_grm, subset_grm, save_grm, load_grm
+export Incidence, IdentityIncidence, MatrixIncidence, GroupExposure
+export VarianceBlock
+export GREMLModel, parameter_names, effect_covariances
+export AIREMLSolver, fit!
+export GREMLResult, snapshot, save_results, load_results
+export parameter_covariance, standard_errors, near_boundary
+export open_genotypes, fam_ids, load_data, group_exposure, group_incidence
+export simulate, save_simulation
+export cuda_kernel
+
+include("operators/scratch.jl")
+include("data/absorbed.jl")
+include("data/phenotypes.jl")
+include("data/grm.jl")
+include("operators/kernels.jl")
+include("operators/incidence.jl")
+include("operators/blocks.jl")
+include("operators/covariance.jl")
+include("solve/pcg.jl")
+include("solve/trace.jl")
+include("fit/solver.jl")
+include("fit/model.jl")
+include("fit/reml.jl")
+include("fit/parameterization.jl")
+include("fit/progress.jl")
+include("fit/aireml.jl")
+include("results.jl")
+include("data/genotypes.jl")
+include("data/grm_build.jl")
+include("data/exposure.jl")
+include("simulation.jl")
+
+"""
+    cuda_kernel(kernel::GenomicKernel)
+
+Return a kernel whose genotype products run on a CUDA device. Requires `using CUDA`.
+"""
+function cuda_kernel end
+
+end
