@@ -228,6 +228,30 @@ end
     @test duplicated.status === :failed
 end
 
+@testset "ranef: BLUPs of general models" begin
+    n = 60
+    _, K = simulated(n=n, ng=50, markers=40, seed=8)
+    Kd, S = dense_kernel(K), Matrix(ring_exposure(n))
+    Zg, _ = group_incidence(repeat(1:15, inner=4))
+    Zd = Matrix(Zg)
+    ph = Phenotypes(draw_outcome(0.5 * Kd + 0.3 * S * Kd * S' + 0.1 * (Kd * S' + S * Kd) +
+                                 0.4 * Zd * Zd' + 0.5 * I, 5))
+    model = GREMLModel(ph, VarianceBlock(K, I, S; effects=(:direct, :social)),
+                       VarianceBlock(I, Zg; effects=(:group,)))
+    @test_throws ArgumentError ranef(model)
+    fit!(model, AIREMLSolver(trace=:exact, cg_reltol=1e-12))
+    u = ranef(model)
+    @test keys(u) == (:direct, :social, :group, :residual)
+    d, s, σ2g, σ2e = model.parameters[[1, 2, 4, 5]]
+    cds = model.parameters[3]
+    V = d * Kd + s * S * Kd * S' + cds * (Kd * S' + S * Kd) + σ2g * Zd * Zd' + σ2e * I
+    r = V \ (ph.y - ph.X * model.beta)
+    @test u.direct ≈ d * Kd * r + cds * Kd * S' * r rtol=1e-6
+    @test u.social ≈ cds * Kd * r + s * Kd * S' * r rtol=1e-6
+    @test u.group ≈ σ2g * Zd' * r rtol=1e-6
+    @test u.residual ≈ σ2e * r rtol=1e-6
+end
+
 @testset "Group exposure applied through group totals" begin
     n = 60
     _, K = simulated(n=n, ng=50, markers=40, seed=31)
