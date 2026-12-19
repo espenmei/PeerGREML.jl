@@ -563,15 +563,20 @@ covariance). The default coefficient labels are `X[1]`, `X[2]`, etc.
 result = load_results("social.jld2")
 result                              # estimates, with standard errors if converged
 near_boundary(result)               # blocks whose covariance is (nearly) singular
-C = parameter_covariance(result)    # inverse information: covariance of the variance components
 standard_errors(result)             # (; parameters, beta)
+confint(result; level=0.95)         # Wald intervals: (; parameters, beta) of (lo, hi)
+correlations(result)                # within-block correlations with delta-method SEs
 Σ = Dict(effect_covariances(result))[[:direct, :social]]
 
-# Delta method for a function of the parameters, here the direct-social correlation
-# of a model with the parameters [σ2_direct, σ2_social, σ_direct_social, σ2_residual]:
-d, s, c = result.parameters[1:3]
-J = [-c / (2d * sqrt(d * s)), -c / (2s * sqrt(d * s)), 1 / sqrt(d * s), 0]
-correlation, se = c / sqrt(d * s), sqrt(J' * C * J)
+# `delta_method` gives the estimate and standard error of any function of the parameters
+# (order: [σ2_direct, σ2_social, σ_direct_social, σ2_residual]). Its gradient is taken by
+# finite differences, or supply one. For example the direct-social correlation and a
+# proportion of variance:
+delta_method(result, θ -> θ[3] / sqrt(θ[1] * θ[2]))     # == correlations(result)[1]
+delta_method(result, θ -> θ[1] / (θ[1] + θ[4]))         # a variance proportion, with SE
+
+# The raw inverse information is still available for bespoke calculations:
+C = parameter_covariance(result)    # covariance of the variance components
 ```
 
 What these support, and what they do not:

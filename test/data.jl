@@ -29,6 +29,9 @@
             @test !occursin("std. error", shown)
             @test_throws ArgumentError parameter_covariance(result)
             @test_throws ArgumentError standard_errors(result)
+            @test_throws ArgumentError delta_method(result, θ -> θ[1])
+            @test_throws ArgumentError confint(result)
+            @test_throws ArgumentError correlations(result)
             # The result owns copies.
             model.history[1].parameters[1] += 1
             @test result.history[1].parameters[1] != model.history[1].parameters[1]
@@ -106,6 +109,36 @@ end
     Σ = Dict(effect_covariances(result))
     @test Σ[[:direct, :social]] == [result.parameters[1] result.parameters[3]; result.parameters[3] result.parameters[2]]
     @test Σ[[:residual]] == fill(result.parameters[4], 1, 1)
+
+    C = parameter_covariance(result)
+    θ = result.parameters
+    # A linear function: finite differences are exact, so the SE matches sqrt(J'CJ).
+    linear = delta_method(result, p -> p[1] + 2p[2] + 3p[4])
+    Jlin = [1.0, 2.0, 0.0, 3.0]
+    @test linear.value ≈ θ[1] + 2θ[2] + 3θ[4]
+    @test linear.se ≈ sqrt(dot(Jlin, C, Jlin)) rtol=1e-6
+    # A nonlinear function (the direct–social correlation): finite differences match an
+    # analytic gradient, and a supplied gradient gives the same answer.
+    ρ(p) = p[3] / sqrt(p[1] * p[2])
+    gρ(p) = [-0.5 * ρ(p) / p[1], -0.5 * ρ(p) / p[2], 1 / sqrt(p[1] * p[2]), 0.0]
+    fd, analytic = delta_method(result, ρ), delta_method(result, ρ; gradient=gρ)
+    @test fd.value ≈ analytic.value ≈ ρ(θ)
+    @test fd.se ≈ analytic.se rtol=1e-5
+    @test analytic.se ≈ sqrt(dot(gρ(θ), C, gρ(θ))) rtol=1e-8
+    # correlations wraps delta_method for every multi-effect block (residual is skipped).
+    cors = correlations(result)
+    @test length(cors) == 1
+    effects, stat = cors[1]
+    @test effects == [:direct, :social]
+    @test stat.correlation ≈ ρ(θ)
+    @test stat.se ≈ analytic.se rtol=1e-5
+    # Wald intervals are estimate ± z·se, with z the standard-normal quantile.
+    ci = confint(result; level=0.95)
+    errors = standard_errors(result)
+    @test length(ci.parameters) == 4 && length(ci.beta) == 2
+    @test (ci.parameters[1][2] - ci.parameters[1][1]) / 2 ≈ 1.959963984540054 * errors.parameters[1] rtol=1e-6
+    @test ci.beta[2][1] ≈ result.beta[2] - 1.959963984540054 * errors.beta[2] rtol=1e-7
+    @test PeerGREML.normal_quantile(0.975) ≈ 1.959963984540054 rtol=1e-7
 end
 
 @testset "Phenotypes" begin

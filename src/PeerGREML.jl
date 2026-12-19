@@ -16,7 +16,7 @@ export VarianceBlock
 export GREMLModel, parameter_names, effect_covariances
 export AIREMLSolver, fit!, ranef
 export GREMLResult, snapshot, save_results, load_results
-export parameter_covariance, standard_errors, near_boundary
+export parameter_covariance, standard_errors, near_boundary, delta_method, correlations, confint
 export open_genotypes, fam_ids, load_data, group_exposure, group_incidence
 export simulate, save_simulation
 export cuda_kernel
