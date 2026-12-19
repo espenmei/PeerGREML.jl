@@ -1,7 +1,12 @@
 # PeerGREML.jl
 
-Matrix-free REML estimation of direct and social (indirect) genetic effects with
-genomic relationship kernels, for data too large to form `V` or `K`.
+Matrix-free REML for Gaussian linear mixed models whose covariance is a sum of Kronecker
+variance components `Σ_b ⊗ K_b` with arbitrary linear incidences, for data too large to
+form `V` or `K`. One engine fits direct and social (indirect) genetic effects, GxE,
+random regression (reaction norms), maternal and other multi-effect models, and
+group/environmental random effects: there are no model-specific constructors, so a new
+model is a new set of variance blocks, not new code. The name reflects the social
+("peer") effects it was first built for; the estimator is general.
 
 ## Model
 
@@ -18,12 +23,21 @@ $$
 V = \sum_b \sum_{r,s} \Sigma_b[r,s]\; Z_{br} K_b Z_{bs}^\top + \sigma^2_e I .
 $$
 
-| Model | Block(s) |
-|---|---|
-| Direct: `y = Xb + g + e` | `K` genomic, `Z = (I,)`, `Σ` is 1x1 |
-| Social: `y = Xb + g_d + S g_s + e` | `K` genomic, `Z = (I, S)`, `Σ` is 2x2: `σ2_d`, `σ2_s`, `σ_ds` |
-| Group environment | `K = I` (one level per group), `Z` = group design: `VarianceBlock(I, Z; effects=(:group,))` |
-| Residual (always added) | `K = I`, `Z = I` |
+| Model | How it maps to a block | Kernel |
+|---|---|---|
+| Direct genetic | `VarianceBlock(K, I; effects=(:direct,))`, `Σ` is 1x1 | genomic / identity |
+| Social (IGE) | `VarianceBlock(K, I, S; effects=(:direct, :social))`, `Σ` is 2x2: `σ2_d`, `σ2_s`, `σ_ds` | genomic / identity |
+| GxE (character state) | `VarianceBlock(K, Z_e1, Z_e2, ...)`, `Z_e` selects observations in environment `e` | genomic / identity |
+| Random regression | `VarianceBlock(K, Z_0, Z_1, ...)`, `Z_k = diag(φ_k(t)) Z` carries basis term `k` | genomic / identity |
+| Maternal / multi-effect | correlated effects in one block (e.g. offspring, mother, father, peer) | genomic / identity |
+| Group / environmental | `VarianceBlock(I, Z; effects=(:group,))`, one level per group | identity |
+| Residual (always added) | `K = I`, `Z = I` | identity |
+
+Each block contributes `Σ_b ⊗ K_b` through its incidences; blocks are summed and a residual
+is appended. Pedigree (`A`) and single-step (`H`) kernels are planned; today the genomic and
+identity kernels are built in, and any `Kernel` subtype plugs in (see "Extending"). The
+validation suite checks the score and average information of the direct, social, group, GxE
+and random-regression models against independent dense references.
 
 The direct model is the social model without the social effect; both are a
 `GREMLModel` with one `VarianceBlock` and run through the same code (there are no
@@ -289,7 +303,42 @@ model = GREMLModel(ph, VarianceBlock(K, I, S; effects=(:direct, :social)),
 fit!(model, solver)
 parameter_names(model)     # direct/social variances and covariance, group, residual
 effect_covariances(model)  # [:direct, :social] => Σ, [:group] => ..., [:residual] => ...
+ranef(model)               # BLUPs as a NamedTuple: .direct, .social, .group, .residual
 ```
+
+`ranef(model)` needs no extra CG solves (it reuses `P y` from the last evaluation) and works
+for any blocks; see its docstring.
+
+### More models: GxE and random regression
+
+The same block API expresses more than genetic-effect models. The tests validate the score
+and average information of these against dense references.
+
+**GxE (character state).** Correlated environment-specific genetic effects: effect `e` acts
+only on the observations made in environment `e`, so an off-diagonal of `Σ` below the
+corresponding variances (a genetic correlation under 1) is the GxE.
+
+```julia
+env = [...]                                      # environment of each observation
+Ze(e) = sparse(1:n, 1:n, Float64.(env .== e), n, n)
+gxe = GREMLModel(ph, VarianceBlock(K, Ze(1), Ze(2), Ze(3); effects=(:e1, :e2, :e3)))
+# parameters: e1/e2/e3 variances, their covariances, then residual
+```
+
+**Random regression (reaction norms).** Correlated random coefficients of a basis in a
+continuous covariate `t` (age, time, an environmental gradient); incidence `Z_k` carries the
+basis term `φ_k`, with `Z` mapping observations to their genotyped individual:
+
+```julia
+Z0 = sparse(1:n, individual, 1.0, n, m)          # φ0(t) = 1
+Z1 = sparse(1:n, individual, t,   n, m)          # φ1(t) = t  (linear reaction norm)
+rrm = GREMLModel(ph, VarianceBlock(K, Z0, Z1; effects=(:intercept, :slope)))
+# parameters: intercept/slope variances, their covariance, then residual
+```
+
+Higher-order bases (quadratic, Legendre) add more incidences and a larger `Σ`; a
+permanent-environment effect is another block with `K = I`. Supply a pedigree kernel (planned)
+in place of the genomic `K` for pedigree-based versions.
 
 For an intercept-only fit, `load_data(directory)` reads `outcomes.csv` (columns
 `id`, `y`) and SNP-major PLINK `genotypes.{bed,bim,fam}`. It matches FAM IIDs
