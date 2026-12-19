@@ -14,7 +14,7 @@ export GRM, build_grm, subset_grm, save_grm, load_grm
 export Incidence, IdentityIncidence, MatrixIncidence, GroupExposure
 export VarianceBlock
 export GREMLModel, parameter_names, effect_covariances
-export AIREMLSolver, fit!
+export AIREMLSolver, fit!, ranef
 export GREMLResult, snapshot, save_results, load_results
 export parameter_covariance, standard_errors, near_boundary
 export open_genotypes, fam_ids, load_data, group_exposure, group_incidence
@@ -38,10 +38,12 @@ include("fit/parameterization.jl")
 include("fit/progress.jl")
 include("fit/aireml.jl")
 include("results.jl")
+include("ranef.jl")
 include("data/genotypes.jl")
 include("data/grm_build.jl")
 include("data/exposure.jl")
 include("simulation.jl")
+include("show.jl")
 
 """
     cuda_kernel(kernel::GenomicKernel)
