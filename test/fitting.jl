@@ -252,6 +252,48 @@ end
     @test u.residual ≈ σ2e * r rtol=1e-6
 end
 
+@testset "marker_effects: SNP backsolve and genomic values" begin
+    n = 60
+    _, K = simulated(n=n, ng=50, markers=40, seed=12)
+    Kd, S = dense_kernel(K), ring_exposure(n)
+    Sd = Matrix(S)
+    ph = Phenotypes(draw_outcome(0.6 * Kd + 0.2 * Sd * Kd * Sd' +
+                                 0.1 * (Kd * Sd' + Sd * Kd) + 0.5 * I, 7))
+    solver = AIREMLSolver(trace=:exact, cg_reltol=1e-11)
+
+    @test_throws ArgumentError marker_effects(smodel(ph, K, S))  # must be fitted first
+    model = fit!(smodel(ph, K, S), solver)
+    W, u, me = References.dense_genotypes(K.W), ranef(model), marker_effects(model)
+
+    # Streamed genomic kernel: one length-m vector per genomic effect, and W â reproduces
+    # the ranef genetic values on the genotyped individuals (Strandén & Garrick backsolve).
+    @test keys(me) == (:direct, :social)
+    @test length(me.direct) == size(W, 2) == 40
+    @test W * me.direct ≈ u.direct[K.genotyped] rtol=1e-6
+    @test W * me.social ≈ u.social[K.genotyped] rtol=1e-6
+
+    # genomic_values reproduces in-sample values and checks its dimensions.
+    @test genomic_values(me.direct, W) ≈ u.direct[K.genotyped] rtol=1e-6
+    @test_throws DimensionMismatch genomic_values(me.direct, W[:, 1:(end - 1)])
+
+    # Dense GRM fit: markers must be re-supplied, verified, and give the same effects.
+    Kg = grm_kernel(K)
+    model_d = fit!(smodel(ph, Kg, S), solver)
+    me_d = marker_effects(model_d, K.W)
+    u_d = ranef(model_d)
+    @test W * me_d.direct ≈ u_d.direct[Kg.genotyped] rtol=1e-6
+    @test me_d.direct ≈ me.direct rtol=1e-5
+    @test me_d.social ≈ me.social rtol=1e-5
+    @test_throws ArgumentError marker_effects(model_d)                       # needs markers
+    @test_throws ArgumentError marker_effects(model_d, randn(MersenneTwister(2), size(K.W)...))
+    @test_throws DimensionMismatch marker_effects(model_d, W[1:(end - 1), :])
+
+    # A model with no genomic block has no marker effects.
+    Zg, _ = group_incidence(repeat(1:15, inner=4))
+    group_model = fit!(GREMLModel(ph, VarianceBlock(I, Zg; effects=(:group,))), solver)
+    @test_throws ArgumentError marker_effects(group_model)
+end
+
 @testset "Group exposure applied through group totals" begin
     n = 60
     _, K = simulated(n=n, ng=50, markers=40, seed=31)

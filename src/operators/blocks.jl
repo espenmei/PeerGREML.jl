@@ -171,6 +171,20 @@ function kernel_levels!(b::BlockWorkspace, X::AbstractMatrix)
     return levels
 end
 
+"""
+`[Z_1' X  ...  Z_k' X]`: the incidence-transposed levels of every effect, side by side,
+without the kernel multiply. Used to backsolve marker effects (`t_r = Σ_s Σ[r,s] Z_s' X`,
+then `W' t_r / m`), where applying the kernel would undo the backsolve.
+"""
+function incidence_levels!(b::BlockWorkspace, X::AbstractMatrix)
+    block, w = b.block, size(X, 2)
+    levels = columns!(b.kernel_levels, neffects(block) * w)
+    for s in 1:neffects(block)
+        incidence_tmul!(view(levels, :, effect_columns(w, s)), block.incidences, s, X)
+    end
+    return levels
+end
+
 function combine!(b::BlockWorkspace, levels, r, theta, offset, w)
     block = b.block
     out = columns!(b.combined, w)
