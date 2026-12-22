@@ -46,19 +46,10 @@ effects are environment- or basis-specific rather than person-specific. The para
 block are the variances in effect order, then the covariances `(1,2), (1,3), (2,3), …`; the
 residual variance is last.
 
-**Incidences versus the kernel's levels.** An incidence `Z` maps a block's effects to the
-`n_obs` observations; it does not carry genotypes. Which marker row (or GRM row/column)
-describes each kernel *level* is the kernel's job: `GenomicKernel(W, genotyped, n)` places
-genotype row `k` of `W` at level `genotyped[k]` (and `DenseGenomicKernel(grm; level_ids)`
-matches GRM IDs to levels). With `Z = I` the `n` levels *are* the `n` observations in
-outcome order, so `genotyped[k]` is just the outcome row of genotype row `k`, and an
-ungenotyped observation contributes only unit variance (`K = blockdiag(W W'/m, I)`). A
-non-identity `Z` — a selection or exposure matrix — is used when the levels are individuals
-other than the observations: the parents in the trio and maternal models and the peers in
-the social model are kernel levels (genotyped) that need not have outcomes, and `n` is then
-the number of such individuals. The observation-to-marker correspondence always lives in
-the kernel, never in `Z`; the `I` in the table is the common case where each observation is
-its own level. See "Peers without outcomes" below.
+An incidence `Z` maps a block's effects to the `n_obs` observations; it does **not** carry
+genotypes. The correspondence between observations, kernel levels and marker rows is set up
+separately and is critical to correct results — see "Aligning observations, levels and
+genotypes" below.
 
 Each block contributes `Σ_b ⊗ K_b`
 through its incidences; blocks are summed and a residual is appended. Pedigree (`A`) and
@@ -78,6 +69,61 @@ For one block, each product `V x`, each Hutchinson trace term and each AI deriva
 makes one batched kernel product: `Z_s' x` of all `k_b` effects are placed side by side
 and multiplied by `K` together. The social model thus passes the genotypes once per
 `V x`, with twice the columns.
+
+### Aligning observations, levels and genotypes
+
+Getting this alignment right is the single most error-prone step, and a wrong alignment
+produces a clean-looking but incorrect fit — nothing throws. There are three indexed sets,
+and the package never guesses how they line up: you state it.
+
+1. **Observations** `1:n_obs` — the rows of `y`, `X`, and every incidence `Z`.
+2. **Kernel levels** `1:n` — the individuals the kernel is defined over (the columns of the
+   incidences, and the rows/columns of the relationship structure).
+3. **Marker rows** `1:ng` — the rows of the genotype operator `W` (or of the GRM), one per
+   genotyped individual.
+
+Two maps connect them, and each belongs to a different object:
+
+- **Incidence → levels.** An incidence `Z` is `n_obs x n`: `Z[i, ℓ]` is how much level `ℓ`
+  contributes to observation `i`. `I` is the special case `n = n_obs` with each observation
+  its own level, in `y` order. `S` (peer exposure), a selection matrix for parents, or
+  `diag(φ_k(t)) Z` (random regression) are non-identity incidences.
+- **Levels → marker rows.** The kernel owns this. For a streamed kernel,
+  `GenomicKernel(W, genotyped, n)` says *genotype row `k` of `W` belongs to level
+  `genotyped[k]`*, i.e. `genotyped` is read **by genotype row**, in `W`'s row order, and its
+  values are **level indices** in `1:n`. The relationship structure is
+  `K = blockdiag(W W'/m, I)`: a level that appears in `genotyped` gets its genomic value, a
+  level that does not gets unit variance and no covariance (it is treated as an independent
+  individual, not dropped). For a dense kernel, `DenseGenomicKernel(grm; level_ids)` matches
+  the GRM's stored IDs to levels the same way.
+
+The common direct model uses `Z = I`, so levels **are** observations and `genotyped[k]` is
+simply the `y`-row of genotype row `k`. Concretely, suppose `y` has four observations and
+only observations 2 and 4 are genotyped, as rows 1 and 2 of `W`:
+
+```julia
+# W row 1 -> y row 2, W row 2 -> y row 4; four observations, four levels (= observations)
+K = GenomicKernel(W, [2, 4], 4)
+model = fit!(GREMLModel(Phenotypes(y, X), VarianceBlock(K, I; effects=(:direct,))), solver)
+```
+
+Rules that keep the three sets consistent:
+
+- `genotyped` is aligned to `W` **by row**: `genotyped[k]` must be the level of `W`'s row
+  `k`. Permuting `y` (or `W`) without permuting `genotyped` the same way silently changes
+  which genotype is attributed to whom.
+- With `Z = I`, `genotyped[k]` is a **1-based row of `y`**, not a person ID. The
+  package does no ID matching here; that is the caller's job (`load_data` and the trio
+  simulator do it for you by matching FAM IIDs to outcome IDs as strings).
+- Levels need not have outcomes. To let ungenotyped-outcome individuals — parents in the
+  trio and maternal models, peers in the social model — exert effects, make the levels *all*
+  individuals (so `n > n_obs`) and pass non-identity incidences: an `n_obs x n` selection
+  matrix for the direct effect and an `n_obs x n` exposure/parent matrix for the others. See
+  "Peers without outcomes".
+- For `marker_effects` on a `DenseGenomicKernel` fit, the markers you supply must be the same
+  `W`, in the **GRM's row order**; it is verified against the GRM (`W W'/m ≈ G`).
+- Keep BIM in BED marker order, align `groups`/`S` to `y`, and exclude monomorphic and
+  all-missing markers.
 
 ### What the classroom peer model estimates
 
@@ -406,10 +452,9 @@ columns (a constant together with a full set of dummies, say) are refused when t
 `Phenotypes` are created. Thousands of fixed effects (one per
 school, say) go in `Phenotypes(y, X; absorb=W)` instead of `X`: see "Many fixed
 effects" below. In the example `n = length(y)`.
-After filtering, `genotyped_rows[k]` is the **1-based row of `y`** corresponding
-to FAM row `k`, not a person ID. Keep BIM in BED marker order; exclude
-monomorphic and entirely missing markers. Align `groups` with `y` and choose
-peer weights explicitly. Sample selection and ID linkage belong to the caller.
+With `Z = I`, `genotyped_rows[k]` is the **1-based row of `y`** for `W`'s row `k` (not a
+person ID): see "Aligning observations, levels and genotypes" above. Sample selection and
+ID linkage belong to the caller.
 
 ### Trio and classroom peer simulation
 
