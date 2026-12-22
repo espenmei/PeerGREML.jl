@@ -23,19 +23,32 @@ $$
 V = \sum_b \sum_{r,s} \Sigma_b[r,s]\; Z_{br} K_b Z_{bs}^\top + \sigma^2_e I .
 $$
 
-| Model | How it maps to a block | Kernel |
-|---|---|---|
-| Direct genetic | `VarianceBlock(K, I; effects=(:direct,))`, `Σ` is 1x1 | genomic / identity |
-| Social (IGE) | `VarianceBlock(K, I, S; effects=(:direct, :social))`, `Σ` is 2x2: `σ2_d`, `σ2_s`, `σ_ds` | genomic / identity |
-| GxE (character state) | `VarianceBlock(K, Z_e1, Z_e2, ...)`, `Z_e` selects observations in environment `e` | genomic / identity |
-| Random regression | `VarianceBlock(K, Z_0, Z_1, ...)`, `Z_k = diag(φ_k(t)) Z` carries basis term `k` | genomic / identity |
-| Maternal / multi-effect | correlated effects in one block (e.g. offspring, mother, father, peer) | genomic / identity |
-| Group / environmental | `VarianceBlock(I, Z; effects=(:group,))`, one level per group | identity |
-| Residual (always added) | `K = I`, `Z = I` | identity |
+A block's incidences `Z_{b1}, …, Z_{bk_b}` map its `k_b` correlated effects to the
+observations; `Σ_b` is their `k_b x k_b` covariance (the parameters). Every model below is
+one such block (plus the residual); they differ only in the incidences and in how many
+effects share the kernel.
 
-Each block contributes `Σ_b ⊗ K_b` through its incidences; blocks are summed and a residual
-is appended. Pedigree (`A`) and single-step (`H`) kernels are planned; today the genomic and
-identity kernels are built in, and any `Kernel` subtype plugs in (see "Extending"). The
+| Model | Block | What `Σ` captures |
+|---|---|---|
+| Direct genetic | `VarianceBlock(K, I; effects=(:direct,))` | genetic variance (1x1) |
+| Social / IGE | `VarianceBlock(K, I, S; effects=(:direct, :social))` — `I` maps each individual's own effect, `S` the peer exposure | direct and social variances, and their covariance (2x2) |
+| Maternal | `VarianceBlock(K, I, Zm; effects=(:direct, :maternal))` — `I` the individual's own effect, `Zm` maps each offspring to its mother | direct and maternal variances, and their covariance (2x2) |
+| Multi-effect (trio + peer) | `VarianceBlock(K, I, Zmo, Zfa, S; effects=(:offspring, :mother, :father, :peer))` | 4x4 covariance of the four genetic effects |
+| GxE (character state) | `VarianceBlock(K, Z1, Z2; effects=(:env1, :env2))` — `Ze` selects the observations made in environment `e`, so each individual has a separate effect per environment | per-environment variances and their covariance; the covariance as a correlation below 1 is the GxE |
+| Random regression (reaction norm) | `VarianceBlock(K, Z0, Z1; effects=(:intercept, :slope))` — `Zk = diag(φk(t)) Z` weights the individual's effect by basis term `φk` of a covariate `t` | (co)variances of the reaction-norm coefficients |
+| Group / environmental | `VarianceBlock(I, Z; effects=(:group,))` — `Z` has one column per group | shared-environment variance (1x1) |
+| Residual (always added) | `K = I`, `Z = I` | residual variance |
+
+So the social, maternal and trio-plus-peer models are the same construction with more
+incidences: each extra effect is one more `Z` in the same block, and `Σ` grows to hold its
+variance and its covariances with the others. GxE and random regression reuse that
+machinery — the effects are environment- or basis-specific rather than person-specific. The
+parameters of a block are the variances in effect order, then the covariances `(1,2),
+(1,3), (2,3), …`; the residual variance is last. Each block contributes `Σ_b ⊗ K_b`
+through its incidences; blocks are summed and a residual is appended. Pedigree (`A`) and
+single-step (`H`) kernels are planned; today the genomic and identity kernels are built in
+(use `K = I` for an independent-level effect), and any `Kernel` subtype plugs in (see
+"Extending"). The
 validation suite checks the score and average information of the direct, social, group, GxE
 and random-regression models against independent dense references.
 
@@ -43,8 +56,7 @@ The direct model is the social model without the social effect; both are a
 `GREMLModel` with one `VarianceBlock` and run through the same code (there are no
 model-specific constructors). The kernel of a block is any `Kernel` subtype
 (`GenomicKernel`, `DenseGenomicKernel`, `IdentityKernel`, or your own), or `I` for
-independent levels. Parameters are, per block, the variances in effect order followed by
-the covariances `(1,2), (1,3), (2,3), ...`; the residual variance is last.
+independent levels.
 
 For one block, each product `V x`, each Hutchinson trace term and each AI derivative
 makes one batched kernel product: `Z_s' x` of all `k_b` effects are placed side by side
@@ -308,6 +320,32 @@ ranef(model)               # BLUPs as a NamedTuple: .direct, .social, .group, .r
 
 `ranef(model)` needs no extra CG solves (it reuses `P y` from the last evaluation) and works
 for any blocks; see its docstring.
+
+### Marker effects and genomic prediction
+
+`marker_effects(model)` backsolves the per-SNP effects of every genomic-kernel effect — the
+ridge-regression (RR-BLUP) equivalent of the genetic values `ranef` returns, via
+`â_r = (1/m) W' t_r` — reusing `P y` from the last evaluation (no extra CG solves).
+`genomic_values(effects, W_new)` then predicts individuals from their standardized genotypes.
+
+```julia
+me = marker_effects(social)          # NamedTuple: .direct, .social, one effect per marker
+genomic_values(me.direct, W_new)     # predict new individuals; W_new uses the SAME markers
+                                     # and standardization (training allele means and scales)
+```
+
+`W â_r` reproduces `ranef`'s genetic values on the genotyped individuals. The effects are on
+the standardized-genotype scale (divide by a marker's standard deviation for a per-allele
+effect), and these are shrunken BLUP effects, not association (GWAS) effects.
+
+A streamed `GenomicKernel` carries its genotypes, so `marker_effects(model)` suffices. A
+`DenseGenomicKernel` fit dropped the markers: pass the ones its GRM was built from, in the
+GRM's row order. They are checked against the GRM (`W W'/m ≈ G`), which rejects a wrong
+marker set, standardization, normalization or row order:
+
+```julia
+me = marker_effects(dense_model, W)  # verifies W reproduces the GRM; verify=false skips the check
+```
 
 ### More models: GxE and random regression
 
