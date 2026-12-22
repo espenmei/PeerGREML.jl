@@ -33,18 +33,34 @@ effects share the kernel.
 | Direct genetic | `VarianceBlock(K, I; effects=(:direct,))` | genetic variance (1x1) |
 | Social / IGE | `VarianceBlock(K, I, S; effects=(:direct, :social))` — `I` maps each individual's own effect, `S` the peer exposure | direct and social variances, and their covariance (2x2) |
 | Maternal | `VarianceBlock(K, I, Zm; effects=(:direct, :maternal))` — `I` the individual's own effect, `Zm` maps each offspring to its mother | direct and maternal variances, and their covariance (2x2) |
-| Multi-effect (trio + peer) | `VarianceBlock(K, I, Zmo, Zfa, S; effects=(:offspring, :mother, :father, :peer))` | 4x4 covariance of the four genetic effects |
+| Trio (GCTA) | `VarianceBlock(K, I, Zmo, Zfa; effects=(:offspring, :mother, :father))` — `Zmo`/`Zfa` map each offspring to its mother/father | 3x3 covariance of the offspring, maternal and paternal genetic effects |
 | GxE (character state) | `VarianceBlock(K, Z1, Z2; effects=(:env1, :env2))` — `Ze` selects the observations made in environment `e`, so each individual has a separate effect per environment | per-environment variances and their covariance; the covariance as a correlation below 1 is the GxE |
 | Random regression (reaction norm) | `VarianceBlock(K, Z0, Z1; effects=(:intercept, :slope))` — `Zk = diag(φk(t)) Z` weights the individual's effect by basis term `φk` of a covariate `t` | (co)variances of the reaction-norm coefficients |
 | Group / environmental | `VarianceBlock(I, Z; effects=(:group,))` — `Z` has one column per group | shared-environment variance (1x1) |
 | Residual (always added) | `K = I`, `Z = I` | residual variance |
 
-So the social, maternal and trio-plus-peer models are the same construction with more
-incidences: each extra effect is one more `Z` in the same block, and `Σ` grows to hold its
-variance and its covariances with the others. GxE and random regression reuse that
-machinery — the effects are environment- or basis-specific rather than person-specific. The
-parameters of a block are the variances in effect order, then the covariances `(1,2),
-(1,3), (2,3), …`; the residual variance is last. Each block contributes `Σ_b ⊗ K_b`
+So the social, maternal and trio models are the same construction with more incidences:
+each extra effect is one more `Z` in the same block, and `Σ` grows to hold its variance and
+its covariances with the others. GxE and random regression reuse that machinery — the
+effects are environment- or basis-specific rather than person-specific. The parameters of a
+block are the variances in effect order, then the covariances `(1,2), (1,3), (2,3), …`; the
+residual variance is last.
+
+**Incidences versus the kernel's levels.** An incidence `Z` maps a block's effects to the
+`n_obs` observations; it does not carry genotypes. Which marker row (or GRM row/column)
+describes each kernel *level* is the kernel's job: `GenomicKernel(W, genotyped, n)` places
+genotype row `k` of `W` at level `genotyped[k]` (and `DenseGenomicKernel(grm; level_ids)`
+matches GRM IDs to levels). With `Z = I` the `n` levels *are* the `n` observations in
+outcome order, so `genotyped[k]` is just the outcome row of genotype row `k`, and an
+ungenotyped observation contributes only unit variance (`K = blockdiag(W W'/m, I)`). A
+non-identity `Z` — a selection or exposure matrix — is used when the levels are individuals
+other than the observations: the parents in the trio and maternal models and the peers in
+the social model are kernel levels (genotyped) that need not have outcomes, and `n` is then
+the number of such individuals. The observation-to-marker correspondence always lives in
+the kernel, never in `Z`; the `I` in the table is the common case where each observation is
+its own level. See "Peers without outcomes" below.
+
+Each block contributes `Σ_b ⊗ K_b`
 through its incidences; blocks are summed and a residual is appended. Pedigree (`A`) and
 single-step (`H`) kernels are planned; today the genomic and identity kernels are built in
 (use `K = I` for an independent-level effect), and any `Kernel` subtype plugs in (see
