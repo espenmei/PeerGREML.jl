@@ -855,7 +855,7 @@ uuid = "69de0a69-1ddd-5017-9359-2bf0b02dc9f0"
 version = "2.8.11"
 
 [[deps.PeerGREML]]
-deps = ["CSV", "JLD2", "LinearAlgebra", "Printf", "Random", "SnpArrays", "SparseArrays"]
+deps = ["CSV", "JLD2", "LinearAlgebra", "Printf", "Random", "SnpArrays", "SparseArrays", "StatsAPI"]
 path = ".."
 uuid = "b5489fb5-6fb3-43cd-a49d-36b0b7c0c4bb"
 version = "0.1.0"

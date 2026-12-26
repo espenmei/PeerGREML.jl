@@ -124,6 +124,13 @@ end
     end
 end
 
+@testset "Generic verbs are those of StatsAPI" begin
+    StatsAPI = Base.loaded_modules[Base.PkgId(Base.UUID("82ae8749-77ed-4fe6-ae5f-f523153014b0"), "StatsAPI")]
+    for name in (:fit!, :confint, :loglikelihood, :aic, :bic)
+        @test getfield(PeerGREML, name) === getfield(StatsAPI, name)
+    end
+end
+
 @testset "Results saved before the log-likelihood" begin
     v4 = load_results(joinpath(@__DIR__, "reference", "result_v4.jld2"))
     @test v4.status === :converged && v4.fixed_names == ["x"]

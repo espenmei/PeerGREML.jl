@@ -766,6 +766,9 @@ What a comparison needs:
 
 The tests compare the value with a dense reference, with and without an absorbed design.
 
+`fit!`, `confint`, `loglikelihood`, `aic` and `bic` are the generic functions of StatsAPI,
+so they do not clash with StatsBase, GLM or MixedModels loaded in the same session.
+
 ### Peers without outcomes
 
 Kernel levels are individuals, not necessarily observations. With incidence `I` the

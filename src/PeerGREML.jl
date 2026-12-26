@@ -7,6 +7,9 @@ using SparseArrays
 using CSV
 using JLD2
 using SnpArrays
+# The generic statistical verbs are those of StatsAPI, so they are the same functions as
+# the ones StatsBase, GLM or MixedModels export and can be used together with them.
+import StatsAPI: fit!, confint, loglikelihood, aic, bic
 
 export Phenotypes
 export Kernel, GenomicKernel, DenseGenomicKernel, IdentityKernel, relationship
