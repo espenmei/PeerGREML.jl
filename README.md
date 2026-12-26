@@ -191,17 +191,24 @@ thread and 0.31 s with four (laptop, Core Ultra 7 155H).
 
 ### Batched solves
 
-Each REML evaluation solves `V x = b` for many right-hand sides. These run as three
-batches: the columns of `X`, then `y` together with all trace probes, then the AI
-columns. In each CG iteration a batch shares one covariance product, i.e. one pass
+Each REML evaluation solves `V x = b` for many right-hand sides. These run as two
+batches: `y` together with all trace probes and the columns of `X`, then the AI
+columns. The columns of `X` ride in the first batch because a narrow batch still makes
+a full pass over the genotypes: a batch of one column costs about a tenth of one of 65
+columns, and as a batch of its own the `X` solve took 17% of a fit with an intercept
+only. For the same reason the last AI column (the residual variance) is not solved:
+`V = Σ_j θ_j dV_j` and `P V P = P` give `Σ_j θ_j P dV_j P y = P y`, so it follows from the
+other columns and `P y`. A direct model then solves one AI column instead of two, which
+saved 8% of an evaluation at 20,000 observations and markers. In each CG iteration a batch shares one covariance product, i.e. one pass
 over the genotypes for all its columns, while every column keeps its own CG recursion
 and true-residual check. A column leaves the batch once converged. Results and CG
 iteration counts equal those of separate solves. One score/AI evaluation (20,000
 observations, 8,000 genotyped, 5,000 markers, 16 probes, 4 threads) took 34.5 s with the
 separate solves and 20.1 s batched.
 
-The large scratch is a number of `n x (1 + nprobes)` matrices (208 MB each for
-n = 400,000 with 64 probes): two for `[y probes]` and their projections, three for CG
+The large scratch is a number of `n x (1 + nprobes + p)` matrices, with `p` the columns
+of `X` (208 MB each for n = 400,000 with 64 probes and an intercept, before the column
+of `X`): two for `[y probes X]` and their projections, three for CG
 (residuals, directions, products), and `k + 1` per variance block with `k` effects, the
 `k` kernel products being `levels x (1 + nprobes)`. The social model has eight
 (1.7 GB), or nine with CG warm starts, which keep the solutions; kernel scratch
@@ -356,7 +363,7 @@ using PeerGREML, SnpArrays, LinearAlgebra
 BLAS.set_num_threads(Threads.nthreads())         # CPU fits: see "Threads" above
 W = open_genotypes("genotypes")                  # centred, scaled SnpLinAlg
 K = GenomicKernel(W, genotyped_rows, n)         # genotype row k -> outcome row genotyped_rows[k]
-ph = Phenotypes(y, X)
+ph = Phenotypes(y, X; names=["intercept", "age"])
 solver = AIREMLSolver(trace=:stochastic, nprobes=32)
 
 # Direct model: y = Xb + g + e
@@ -367,7 +374,7 @@ S = GroupExposure(groups; weights=:mean)        # or :sum, or any sparse n x n e
 social = fit!(GREMLModel(ph, VarianceBlock(K, I, S; effects=(:direct, :social))), solver)
 
 # The statistical fit, without data: keep it for later inference.
-result = snapshot(social; fixed_names=["intercept", "age"], metadata=Dict("trait" => "height"))
+result = snapshot(social; metadata=Dict("trait" => "height"))
 save_results(result, "social.jld2")
 
 # Additional random effects: any number of blocks.
@@ -652,18 +659,23 @@ were evaluated, so everything it reports refers to that one point.
 | `diagnostics` | per evaluation: seconds, fixed effects, CG work, step, capped parameters, halvings, next parameters, information matrix |
 | `elapsed`, `cg_total` | total time and CG work |
 | `loglikelihood` | the restricted log-likelihood, if `loglikelihood!(model)` was called before the snapshot (otherwise `nothing`): see "Model comparison" |
+| `score_covariance` | Monte Carlo covariance of the score from the trace probes (zero with exact traces); `monte_carlo_errors(result)` uses it |
 
 It holds no outcomes, genotypes, relationship matrices or workspaces, so a file is some
 tens of kilobytes and contains no individual-level data. `save_results(result, filename)` and
 `load_results(filename)` round-trip it; files written by earlier versions still load
-(without a log-likelihood, before version 4 without an absorbed design, and before
-version 3 without a fixed-effect covariance). The default coefficient labels are `X[1]`, `X[2]`, etc.
+(without the Monte Carlo covariance of the score, before version 5 without a
+log-likelihood, before version 4 without an absorbed design, and before version 3 without
+a fixed-effect covariance). The coefficients carry the `names` given to `Phenotypes` (by
+default `X[1]`, `X[2]`, etc., and `intercept` for the default design), unless
+`snapshot(model; fixed_names=...)` relabels them.
 
 ```julia
 result = load_results("social.jld2")
 result                              # estimates, with standard errors if converged
 near_boundary(result)               # blocks whose covariance is (nearly) singular
 standard_errors(result)             # (; parameters, beta)
+monte_carlo_errors(result)          # error left in the variance components by the probes
 confint(result; level=0.95)         # Wald intervals: (; parameters, beta) of (lo, hi)
 correlations(result)                # within-block correlations with delta-method SEs
 Σ = Dict(effect_covariances(result))[[:direct, :social]]
@@ -679,6 +691,33 @@ delta_method(result, θ -> θ[1] / (θ[1] + θ[4]))         # a variance proport
 C = parameter_covariance(result)    # covariance of the variance components
 ```
 
+All of these take a fitted model as well as a result (`standard_errors(model)`), and the
+fixed effects answer to the generic verbs of StatsAPI, as in GLM or MixedModels:
+
+```julia
+coef(model), vcov(model), stderror(model)   # fixed effects, (X'V⁻¹X)⁻¹, standard errors
+nobs(model), dof_residual(model)            # also on a result
+residuals(model), fitted(model)             # σ²_e P y and y - residuals; model only
+```
+
+**How many probes?** `monte_carlo_errors` is the standard error that the stochastic
+trace leaves in each variance component: how far the estimate would move with another
+`seed`. It comes from the spread of `z'P dV_j z` over the probes of the fit, carried to
+the estimates through the inverse information (`C S C`, with `S` the covariance of the
+score), so it costs nothing extra. The display reports it relative to the standard
+errors:
+
+```
+  Monte Carlo error from 64 trace probes: at most 0.11 standard errors (monte_carlo_errors)
+```
+
+A small fraction means the probes are enough, and fewer would do; a large one calls for
+more. The error falls with the square root of the number of probes: in the fit shown
+(4,000 observations, 12,000 markers) 16 probes gave 0.22 standard errors in less than
+half the time. In a check over 40
+seeds with 12 probes the predicted errors were within 30% of the observed spread of the
+estimates.
+
 What these support, and what they do not:
 
 - The inverse information is the usual large-sample covariance at a **converged
@@ -693,7 +732,8 @@ What these support, and what they do not:
   interior estimate.
 - With stochastic traces, `score` is the score the fit solved, computed with its own
   probes. It is near zero at convergence whatever the Monte Carlo error, which the
-  information matrix does not include either: compare a few probe counts and seeds.
+  information matrix and the standard errors do not include either:
+  `monte_carlo_errors(result)` estimates it separately.
 - `beta_covariance` treats the variance components as known.
 - A fit computes no likelihood value (it needs `log det V`, which AI-REML does not).
   For comparing models, compute it on request: see "Model comparison" below.
@@ -791,12 +831,21 @@ in the AI metric. The step length `α` adapts as in PeerIGE.jl: it starts at
 least 10%, and halves when it rises by more than 10%. Convergence is judged on the
 change in the natural parameters: relative to `|σ_rr|` for variances and
 `sqrt(σ_rr σ_ss)` for covariances. A fit never stops while a variance is still held
-back by its cap.
+back by its cap. A variance tending to 0 is not followed all the way, since each
+iteration brings it only a factor of 5 closer: once it is below `min(tol, 1e-4)` times
+the largest variance and its score is still negative, it has settled at zero and is
+left out of the criterion, with the covariances of its effect. The fit then ends as soon
+as the other parameters have converged, with that variance small but not exactly zero
+(`near_boundary` reports it); boundary fits that took 17 to 28 iterations take 7.
+
+CG solves run to a true relative residual of `cg_reltol=1e-6`. Relative to `1e-9` this
+left the estimates and standard errors unchanged to six digits for 30% fewer CG
+iterations; tighten it when comparing fits beyond that precision.
 
 Traces are stochastic by default (`trace=:stochastic`, `nprobes=64`, `seed=123`);
-`trace=:exact` is for small validation problems only. Compare a few probe counts and
-seeds before interpreting estimates. The fit stops with an error if a CG solve fails its
-true-residual check, if a CG search direction shows that `V` is not positive definite
+`trace=:exact` is for small validation problems only. Check `monte_carlo_errors` (or
+compare a few seeds) before interpreting estimates. The fit stops with an error if a CG
+solve fails its true-residual check, if a CG search direction shows that `V` is not positive definite
 (e.g. an imported relationship matrix that is not positive semidefinite), or if the
 information matrix is singular (a variance component the data carry no information
 about). The model then has `status === :failed` and keeps its previous estimates.
@@ -817,7 +866,7 @@ keyword):
 
 - the settings, and a description of every block (kernel, levels, genotyped, markers,
   incidence sizes and nonzeros), with threads;
-- for every CG batch (`X`, `y and k probes`, `AI columns`), its start, progress every 100
+- for every CG batch (`X, y and k probes`, then `AI columns`), its start, progress every 100
   CG iterations or 10 seconds (columns still running, largest recursive residual), and
   its outcome (range of CG iterations, largest true residual, time);
 - after every AI iteration: time, total time, CG work, peak memory, a table of estimates,
@@ -857,7 +906,9 @@ src/data/                 Phenotypes, absorbed fixed effects, PLINK loading, GRM
 src/operators/            Scratch, Kernel, Incidence, VarianceBlock, CovarianceOperator
 src/solve/                batched preconditioned CG, trace probes
 src/fit/                  AIREMLSolver, GREMLModel, REML score/AI, AI-REML update and fit, progress
-src/results.jl            GREMLResult: the saved statistical fit and its inference helpers
+src/results.jl            GREMLResult: the statistical fit detached from the data, snapshot
+src/inference.jl          standard errors, Monte Carlo errors, delta method, intervals, StatsAPI verbs
+src/result_io.jl          saving and loading results, upgrades of earlier formats
 src/loglikelihood.jl      restricted log-likelihood on request (Lanczos log-determinant), AIC, BIC
 src/simulation.jl         simulate, save_simulation
 ext/PeerGREMLCUDAExt.jl   hybrid GPU genotype products

@@ -89,7 +89,7 @@ end
         @test model.workspace.beta_covariance ≈ covariance[1:2, 1:2] rtol=1e-7
         # Warm starts continue from the previous projected solutions.
         hot = smodel(ph, K, exposure)
-        solves = PeerGREML.ProbeSolves(y, exact_probes(n); warm_start=true)
+        solves = PeerGREML.ProbeSolves(ph, exact_probes(n); warm_start=true)
         score_ai!(hot.workspace, ph, [0.5, 0.4, -0.1, 0.8], solves; reltol=1e-11, warm_start=true)
         warm = score_ai!(hot.workspace, ph, theta, solves; reltol=1e-11, warm_start=true)
         @test warm.score ≈ score rtol=1e-7 atol=1e-8

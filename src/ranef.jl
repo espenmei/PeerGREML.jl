@@ -20,7 +20,7 @@ function ranef(model::GREMLModel)
     require_fitted(model)
     Py = reshape(model.workspace.Py, :, 1)
     names, vectors = Symbol[], Vector{Vector{Float64}}()
-    foreach_block(model.workspace.solver.operator.blocks) do b, offset
+    foreach_block(block_workspaces(model)) do b, offset
         levels = kernel_levels!(b, Py)
         for (r, effect) in enumerate(b.block.effects)
             push!(names, effect)

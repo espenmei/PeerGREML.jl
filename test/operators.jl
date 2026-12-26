@@ -404,7 +404,7 @@ end
     @test eltype(single.G) == Float32
     X = randn(MersenneTwister(5), n, 2)
     @test relationship(single, X) ≈ relationship(K, X) rtol=1e-6
-    # Float64 arithmetic on Float32 storage: fits with the default CG tolerance (1e-9).
+    # Float64 arithmetic on Float32 storage: fits with the default CG tolerance (1e-6).
     # 1,100 genotyped exceeds one panel of columns, so the panel loop is exercised.
     ph_big, K_big = simulated(n=1200, ng=1100, markers=300, seed=12)
     D64, D32 = grm_kernel(K_big), grm_kernel(K_big; eltype=Float32)
@@ -442,13 +442,19 @@ end
 @testset "Trace probes" begin
     expected = sqrt(3) .* Matrix{Float64}(I, 3, 3)
     y = [0.2, 1.0, -0.5]
-    @test PeerGREML.ProbeSolves(y, AIREMLSolver(trace=:exact)).rhs == hcat(y, expected)
+    # The right-hand sides are [y probes X]: the columns of X share the first CG batch.
+    X = [1.0 0.3; 1.0 -0.2; 1.0 0.9]
+    ph = Phenotypes(y, X)
+    @test PeerGREML.ProbeSolves(ph, AIREMLSolver(trace=:exact)).rhs == hcat(y, expected, X)
     solver = AIREMLSolver(seed=73, nprobes=17)
     legacy = Float64.(2 .* rand(MersenneTwister(73), Bool, length(y), 17) .- 1)
-    @test PeerGREML.ProbeSolves(y, solver).rhs == hcat(y, legacy)
+    solves = PeerGREML.ProbeSolves(ph, solver)
+    @test solves.rhs == hcat(y, legacy, X) == PeerGREML.ProbeSolves(ph, legacy).rhs
+    @test PeerGREML.nprobes(solves) == 17 && PeerGREML.probe_columns(solves) == 2:18
+    @test PeerGREML.fixed_columns(solves) == 19:20
     # Solutions are kept apart from the projections only for warm starts.
-    @test !PeerGREML.keeps_solutions(PeerGREML.ProbeSolves(y, solver))
-    @test PeerGREML.keeps_solutions(PeerGREML.ProbeSolves(y, AIREMLSolver(cg_warm_start=true)))
+    @test !PeerGREML.keeps_solutions(solves)
+    @test PeerGREML.keeps_solutions(PeerGREML.ProbeSolves(ph, AIREMLSolver(cg_warm_start=true)))
     @test trace_probes(3, AIREMLSolver(trace=:exact)) == expected
     for n in (16_385, typemax(Int))
         @test_throws ArgumentError trace_probes(n, AIREMLSolver(trace=:exact))

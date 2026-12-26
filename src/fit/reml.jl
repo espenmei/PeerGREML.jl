@@ -4,9 +4,13 @@ Buffers for REML score and average-information evaluation. With `P` the REML pro
 
     score_j = (y'P dV_j P y - tr(P dV_j)) / 2,   AI_ij = (dV_i P y)' P (dV_j P y) / 2,
 
-with `tr(P dV_j)` from the trace probes. Each evaluation runs three batched CG solves
-with `V`: the columns of `X`, then `[y probes]`, then the AI columns `dV_j P y`. It also
-leaves the GLS estimate `beta` and its covariance `(X'V⁻¹X)⁻¹` at these parameters.
+with `tr(P dV_j)` the mean over the trace probes of `z'P dV_j z`. The covariance of that
+mean, from the spread of the probes, is left in `trace_covariance`.
+
+Each evaluation runs two batched CG solves with `V`: `[y probes X]`, then the AI columns
+`dV_j P y`. The columns of `X` ride in the first batch, where one more column costs far
+less than a batch of its own. It also leaves the GLS estimate `beta` and its covariance
+`(X'V⁻¹X)⁻¹` at these parameters.
 
 With an absorbed design `W`, every solve returns `P_W B` instead of `V⁻¹B`
 (`P_W = V⁻¹ - V⁻¹W(W'V⁻¹W)⁻W'V⁻¹`, see `cg_solve!`), and
@@ -29,6 +33,7 @@ struct REMLWorkspace{S<:SolverWorkspace, A<:Union{Nothing, AbsorbWorkspace}}
     derivatives::Matrix{Float64}
     ai_solutions::Matrix{Float64}
     traces::Vector{Float64}
+    trace_covariance::Matrix{Float64}
     score::Vector{Float64}
     ai::Matrix{Float64}
 end
@@ -41,34 +46,75 @@ function REMLWorkspace(phenotypes::Phenotypes, blocks::Tuple)
     size(solver.operator, 1) == n || throw(DimensionMismatch("covariance and outcome dimensions"))
     return REMLWorkspace(solver, AbsorbWorkspace(phenotypes.absorbed), zeros(n, p), zeros(p, p),
                          Scratch{Float64}(p), zeros(p), zeros(p, p),
-                         zeros(n), zeros(n, q), zeros(n, q), zeros(q), zeros(q), zeros(q, q))
+                         zeros(n), zeros(n, q), zeros(n, q), zeros(q), zeros(q, q), zeros(q), zeros(q, q))
 end
 
-"""Solve `V⁻¹X` (batched) and factorize `X'V⁻¹X`. Without columns in `X` there is nothing to solve."""
-function prepare_projection!(ws, X; cg...)
-    size(X, 2) == 0 || cg_solve!(ws.VinvX, X, ws.solver; label="X", cg...)
+"""Keep `V⁻¹X` from the solved columns of `X` and factorize `X'V⁻¹X`."""
+function fixed_projection!(ws, X, solved)
+    copyto!(ws.VinvX, solved)
     mul!(ws.gram, X', ws.VinvX)
     return cholesky!(Symmetric(ws.gram))
 end
 
 """
-`solved = V⁻¹B` (batched CG) and `out = P B`; returns the GLS coefficients `(X'V⁻¹X)⁻¹X'V⁻¹B`
-(one column per right-hand side). `out` may be `solved`.
+`B = V⁻¹B` becomes `P B`, in place; returns the GLS coefficients `(X'V⁻¹X)⁻¹X'V⁻¹B` (one
+column per right-hand side).
 """
-function project!(out, solved, ws, X, factor, B; cg...)
-    cg_solve!(solved, B, ws.solver; cg...)
+function remove_fixed!(B, ws, X, factor)
     C = columns!(ws.coef, size(B, 2))
-    mul!(C, X', solved)
+    mul!(C, X', B)
     ldiv!(factor, C)
-    out === solved || copyto!(out, solved)
-    mul!(out, ws.VinvX, C, -1.0, 1.0)
+    mul!(B, ws.VinvX, C, -1.0, 1.0)
     return C
+end
+
+"""
+The trace estimates (the mean of every column of `probe_traces`, one row per probe) and
+the covariance of those means: the sample covariance of the probes divided by their
+number. One probe has no spread to estimate it from; the covariance is then zero.
+"""
+function trace_moments!(traces, covariance, probe_traces)
+    w = size(probe_traces, 1)
+    traces .= vec(sum(probe_traces; dims=1)) ./ w
+    centred = probe_traces .- traces'
+    w > 1 ? mul!(covariance, centred', centred, 1 / (w * (w - 1)), false) : fill!(covariance, 0)
+    return traces
+end
+
+"""The last AI column is derived only when its parameter is at least this fraction of the largest."""
+const DERIVED_COLUMN_FRACTION = 1e-3
+
+"""
+`ai_solutions = P [dV_1 Py ... dV_q Py]`. `V` is linear in the parameters, `V = Σ_j θ_j dV_j`,
+and `P V P = P`, so the columns satisfy `Σ_j θ_j P dV_j Py = Py`: the last one (the
+residual variance in a model) follows from the others and `Py` without a solve. A narrow
+batch is costly per column, so this matters most with few parameters. All columns are
+solved when the last parameter is too small to divide by.
+"""
+function project_derivatives!(ws, X, factor, theta; cg...)
+    q = size(ws.derivatives, 2)
+    derived = q > 1 && theta[q] >= DERIVED_COLUMN_FRACTION * maximum(abs, theta)
+    solved = derived ? q - 1 : q
+    S = view(ws.ai_solutions, :, 1:solved)
+    cg_solve!(S, view(ws.derivatives, :, 1:solved), ws.solver; label="AI columns", cg...)
+    remove_fixed!(S, ws, X, factor)
+    if derived
+        last = view(ws.ai_solutions, :, q)
+        copyto!(last, ws.Py)
+        for j in 1:solved
+            axpy!(-theta[j], view(S, :, j), last)
+        end
+        last ./= theta[q]
+    end
+    return ws.ai_solutions
 end
 
 function score_ai!(ws::REMLWorkspace, phenotypes::Phenotypes, theta, solves::ProbeSolves;
                    warm_start=false, options...)
     X = phenotypes.X
     size(solves.rhs, 1) == size(X, 1) || throw(DimensionMismatch("probes must have n rows"))
+    length(fixed_columns(solves)) == size(X, 2) ||
+        throw(DimensionMismatch("the probe solves were created for another fixed-effect design"))
     absorbed_design(ws.absorbed) === phenotypes.absorbed ||
         throw(ArgumentError("the workspace was created for another absorbed design"))
     cg = (; options..., absorbed=ws.absorbed)
@@ -76,32 +122,34 @@ function score_ai!(ws::REMLWorkspace, phenotypes::Phenotypes, theta, solves::Pro
     blocks = ws.solver.operator.blocks
     !warm_start || keeps_solutions(solves) ||
         throw(ArgumentError("warm starts need ProbeSolves created with warm_start=true"))
-    warm = warm_start && solves.initialized
-    factor = prepare_projection!(ws, X; warm_start=warm, cg...)
+    label = (size(X, 2) > 0 ? "X, " : "") * "y and $(nprobes(solves)) probes"
+    cg_solve!(solves.solutions, solves.rhs, ws.solver;
+              warm_start=warm_start && solves.initialized, label, cg...)
+    factor = fixed_projection!(ws, X, view(solves.solutions, :, fixed_columns(solves)))
     copyto!(ws.beta_covariance, inv(factor))
-    C = project!(solves.projected, solves.solutions, ws, X, factor, solves.rhs;
-                 warm_start=warm, label="y and $(nprobes(solves)) probes", cg...)
+    projected = view(solves.projected, :, outcome_columns(solves))
+    keeps_solutions(solves) && copyto!(projected, view(solves.solutions, :, outcome_columns(solves)))
+    C = remove_fixed!(projected, ws, X, factor)
     ws.beta .= view(C, :, 1)
     ws.Py .= view(solves.projected, :, 1)
 
-    fill!(ws.traces, 0)
     Z, PZ = view(solves.rhs, :, probe_columns(solves)), view(solves.projected, :, probe_columns(solves))
-    foreach_block((b, offset) -> block_traces!(ws.traces, b, offset, Z, PZ), blocks)
-    ws.traces ./= nprobes(solves)
+    probe_traces = zeros(nprobes(solves), length(ws.traces))
+    foreach_block((b, offset) -> block_traces!(probe_traces, b, offset, Z, PZ), blocks)
+    trace_moments!(ws.traces, ws.trace_covariance, probe_traces)
     foreach_block((b, offset) -> block_derivatives!(ws.derivatives, b, offset, ws.Py), blocks)
     for j in axes(ws.derivatives, 2)
         ws.score[j] = 0.5 * (dot(ws.Py, view(ws.derivatives, :, j)) - ws.traces[j])
     end
-    project!(ws.ai_solutions, ws.ai_solutions, ws, X, factor, ws.derivatives;
-             label="AI columns", cg...)
+    project_derivatives!(ws, X, factor, theta; cg...)
     mul!(ws.ai, ws.derivatives', ws.ai_solutions)
     ws.ai .*= 0.5
     for j in axes(ws.ai, 2), i in 1:(j - 1)
         ws.ai[i, j] = ws.ai[j, i] = (ws.ai[i, j] + ws.ai[j, i]) / 2
     end
     solves.initialized = true
-    return (; score=ws.score, ai=Symmetric(ws.ai), traces=ws.traces)
+    return (; score=ws.score, ai=Symmetric(ws.ai), traces=ws.traces, trace_covariance=ws.trace_covariance)
 end
 
 score_ai!(ws::REMLWorkspace, phenotypes::Phenotypes, theta, probes::AbstractMatrix; kwargs...) =
-    score_ai!(ws, phenotypes, theta, ProbeSolves(phenotypes.y, probes); kwargs...)
+    score_ai!(ws, phenotypes, theta, ProbeSolves(phenotypes, probes); kwargs...)

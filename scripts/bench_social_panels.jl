@@ -26,7 +26,7 @@ function worker(mode, ng, m, repeats, path)
     theta = [0.5, 0.25, 0.1, 0.5]
     results = map((16, 64)) do p
         probes = PG.trace_probes(2ng, AIREMLSolver(nprobes=p, seed=19))
-        solves = PG.ProbeSolves(ph.y, probes)
+        solves = PG.ProbeSolves(ph, probes)
         result = evaluate(model, solves, theta)
         GC.gc()
         times = map(1:repeats) do _

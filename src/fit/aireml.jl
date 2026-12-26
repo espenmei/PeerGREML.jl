@@ -33,6 +33,26 @@ function variance_ratios_ok(proposal, theta, log_diagonal)
 end
 
 """
+Parameters that have settled on the boundary at zero: a variance below `limit` whose
+score is negative, with the covariances of its effect. The likelihood still rises
+towards a zero variance, which the log-Cholesky factor approaches by at most a factor of
+`MAX_VARIANCE_RATIO` per iteration without ever reaching it, so their relative changes
+never become small. A positive score means the variance is to grow again; it is then
+not settled.
+"""
+function settled_at_zero(model::GREMLModel, theta, score, limit)
+    settled = falses(length(theta))
+    foreach_block(model.blocks) do b, offset
+        # Variances precede covariances, so those of a pair are decided before it.
+        for (j, (r, s)) in enumerate(b.pairs)
+            settled[offset + j] = r == s ? theta[offset + j] < limit && score[offset + j] < 0 :
+                settled[offset + b.index[r, r]] || settled[offset + b.index[s, s]]
+        end
+    end
+    return settled
+end
+
+"""
     ai_update(model, phi, theta, score, ai, step, tol)
 
 One AI-REML update from the score and average information at the natural parameters
@@ -44,13 +64,17 @@ One AI-REML update from the score and average information at the natural paramet
    per unit step, relative to each parameter's scale, floored at 1e-8 times the total
    variance so that it is scale invariant. A variance held at its upward cap is being
    kept from leaving a boundary; its true change is hidden from the criterion, so the
-   fit does not converge while one is.
+   fit does not converge while one is. A variance that has settled at zero is left out
+   of the criterion, with the covariances of its effect: it is below
+   `min(tol, BOUNDARY_TOLERANCE)` times the largest variance (so `near_boundary`
+   reports it) and its score is negative. Without this a fit on the boundary would run
+   until the variance is some 1e-8 of the total, a factor of 5 per iteration.
 3. Off-diagonal Cholesky entries have no cap of their own, so unless converged the move
    is halved until every natural variance changes by at most a factor of 5.
 
 Returns `converged`, `criterion`, the next `phi` and `theta`, the `capped` parameter
-indices with their directions `capped_up`, the number of `halvings`, and `se_progress`,
-the largest undamped AI step in standard errors.
+indices with their directions `capped_up`, the `settled` parameter indices, the number
+of `halvings`, and `se_progress`, the largest undamped AI step in standard errors.
 """
 function ai_update(model::GREMLModel, phi, theta, score, ai, step, tol)
     factor = cholesky(Symmetric(ai); check=false)
@@ -66,8 +90,11 @@ function ai_update(model::GREMLModel, phi, theta, score, ai, step, tol)
     proposal = natural_parameters!(similar(theta), model, next_phi)
     floor = 1e-8 * sum(i -> theta[i], log_diagonal)
     scales = criterion_scales!(similar(theta), model, theta)
-    criterion = maximum(abs.(proposal .- theta) ./ (step .* max.(scales, floor)))
-    capped = findall(held)
+    largest = maximum(i -> theta[i], log_diagonal)
+    at_zero = settled_at_zero(model, theta, score, min(tol, BOUNDARY_TOLERANCE) * largest)
+    changes = abs.(proposal .- theta) ./ (step .* max.(scales, floor))
+    criterion = maximum(changes[.!at_zero])  # the largest variance is never settled
+    capped, settled = findall(held), findall(at_zero)
     capped_up = [move[i] > 0 for i in capped]
     converged = criterion < tol && !any(i -> held[i] && move[i] > 0, log_diagonal)
     halvings = 0
@@ -78,8 +105,8 @@ function ai_update(model::GREMLModel, phi, theta, score, ai, step, tol)
         halvings += 1
         natural_parameters!(proposal, model, phi .+ move)
     end
-    return (; converged, criterion, phi=phi .+ move, theta=proposal, capped, capped_up, halvings,
-            se_progress)
+    return (; converged, criterion, phi=phi .+ move, theta=proposal, capped, capped_up, settled,
+            halvings, se_progress)
 end
 
 """Store the fit at the last evaluated point, where score, information and beta belong."""
@@ -88,6 +115,9 @@ function finish!(model::GREMLModel, status, theta, score, ai, total, started, io
     copyto!(model.parameters, theta)
     copyto!(model.score, score)
     copyto!(model.information, ai)
+    # The score is minus half the trace estimate, plus exact terms. Unit-vector probes
+    # give the trace exactly, whatever their spread.
+    model.score_covariance .= model.solver.trace === :exact ? 0.0 : ws.trace_covariance ./ 4
     copyto!(model.beta, ws.beta)
     copyto!(model.beta_covariance, ws.beta_covariance)
     model.status = status
@@ -118,7 +148,7 @@ function fit!(model::GREMLModel, solver::AIREMLSolver=AIREMLSolver();
     phenotypes, ws = model.phenotypes, model.workspace
     phi = cholesky_parameters(model, initial_parameters(model, start))
     theta = natural_parameters!(similar(phi), model, phi)
-    solves = ProbeSolves(phenotypes.y, solver)
+    solves = ProbeSolves(phenotypes, solver)
     sink = solver.verbose ? io : nothing
     stats, total = SolveStats(), SolveStats()
     step, previous_progress = solver.step, Inf

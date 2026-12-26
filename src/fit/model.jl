@@ -32,7 +32,9 @@ where `S[i, j]` is the exposure of observation `i` to individual `j`'s social ef
 
 After a fit, `parameters`, `beta`, `score`, `information` (the average-information
 matrix) and `beta_covariance` (`(X'V⁻¹X)⁻¹`) all refer to the same point: the last one
-evaluated. `snapshot(model)` copies them, without data, for saving and later inference.
+evaluated. `score_covariance` is the Monte Carlo covariance of that score from the trace
+probes (zero with exact traces; see `monte_carlo_errors`). `snapshot(model)` copies
+them, without data, for saving and later inference.
 A fit never computes the likelihood: `loglikelihood!(model)` does, on request, and keeps
 it in `model.loglikelihood` until the next `fit!`.
 
@@ -47,6 +49,7 @@ mutable struct GREMLModel{B<:Tuple, W}
     const beta::Vector{Float64}
     const score::Vector{Float64}
     const information::Matrix{Float64}
+    const score_covariance::Matrix{Float64}
     const beta_covariance::Matrix{Float64}
     const history::Vector{AIIteration}
     const diagnostics::Vector{FitDiagnostic}
@@ -68,9 +71,12 @@ function GREMLModel(phenotypes::Phenotypes, blocks::VarianceBlock...)
     q, p = sum(nparams, all_blocks), size(phenotypes.X, 2)
     workspace = REMLWorkspace(phenotypes, all_blocks)
     return GREMLModel(phenotypes, all_blocks, workspace, fill(NaN, q), fill(NaN, p), fill(NaN, q),
-                      fill(NaN, q, q), fill(NaN, p, p), AIIteration[], FitDiagnostic[],
+                      fill(NaN, q, q), fill(NaN, q, q), fill(NaN, p, p), AIIteration[], FitDiagnostic[],
                       nothing, nothing, nothing, :unfitted, nothing)
 end
+
+# The `BlockWorkspace` of every block, in block order.
+block_workspaces(model::GREMLModel) = model.workspace.solver.operator.blocks
 
 parameter_names(model::GREMLModel) = reduce(vcat, [parameter_names(b) for b in model.blocks])
 start_parameters(model::GREMLModel) = reduce(vcat, [b.start for b in model.blocks])

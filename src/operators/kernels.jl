@@ -88,7 +88,7 @@ struct GenomicKernel{T<:AbstractMatrix{Float64}} <: Kernel
             throw(ArgumentError("a genomic kernel without genotyped individuals is the identity"))
         all(i -> 1 <= i <= n, genotyped) || throw(ArgumentError("genotyped IDs must be levels 1:n"))
         allunique(genotyped) || throw(ArgumentError("duplicate genotyped ID"))
-        if W isa SnpLinAlg && !(W.model == ADDITIVE_MODEL && W.center && W.scale && W.impute)
+        if W isa SnpLinAlg && !is_standardized(W)
             throw(ArgumentError("SnpLinAlg must use the additive model, center=true, scale=true, impute=true"))
         end
         d = isnothing(diagonal) ? genomic_diagonal(W) : Vector{Float64}(diagonal)
@@ -96,6 +96,9 @@ struct GenomicKernel{T<:AbstractMatrix{Float64}} <: Kernel
         return new{T}(W, Vector{Int}(genotyped), Int(n), d, Int(panel_columns))
     end
 end
+
+# Whether packed genotypes are additive, centred, scaled and mean-imputed.
+is_standardized(W::SnpLinAlg) = W.model == ADDITIVE_MODEL && W.center && W.scale && W.impute
 
 kernel_size(K::GenomicKernel) = K.n
 nmarkers(K::GenomicKernel) = size(K.W, 2)

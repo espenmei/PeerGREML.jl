@@ -97,3 +97,45 @@ function show_parameter_table(io, names, values)
     end
     return nothing
 end
+
+# Display of a saved fit.
+function Base.show(io::IO, ::MIME"text/plain", r::GREMLResult)
+    println(io, "GREMLResult (status=$(r.status), iterations=$(length(r.history)), n=$(r.n_obs))")
+    names = vcat(r.parameter_names, r.fixed_names)
+    width = max(maximum(length, names), length("fixed effect"))
+    function table(label, names, values, errors)
+        println(io, "  ", rpad(label, width), lpad("estimate", 14), isnothing(errors) ? "" : lpad("std. error", 14))
+        for (j, name) in enumerate(names)
+            println(io, "  ", rpad(name, width), @sprintf("%14.6g", values[j]),
+                    isnothing(errors) ? "" : @sprintf("%14.6g", errors[j]))
+        end
+    end
+    # Standard errors are shown for a converged fit, where their ingredients exist (not
+    # all do for results of earlier versions).
+    converged = r.status === :converged
+    usable = converged && !isempty(r.information) && isposdef(Symmetric(r.information))
+    table("parameter", r.parameter_names, r.parameters, usable ? sqrt.(diag(parameter_covariance(r))) : nothing)
+    isempty(r.fixed_names) ||
+        table("fixed effect", r.fixed_names, r.beta,
+              converged && !isempty(r.beta_covariance) ? sqrt.(diag(r.beta_covariance)) : nothing)
+    r.n_absorbed > 0 &&
+        println(io, "  absorbed fixed effects of rank $(r.n_absorbed): adjusted for, no coefficients")
+    converged || println(io, "  NOT CONVERGED: these are the parameters of the last evaluation, not estimates")
+    isnothing(r.loglikelihood) || println(io, "  ", describe_loglikelihood(r.loglikelihood))
+    if usable && size(r.score_covariance) == size(r.information) && any(!iszero, r.score_covariance)
+        ratio = maximum(monte_carlo_errors(r) ./ sqrt.(diag(parameter_covariance(r))))
+        probes = isnothing(r.solver) ? "the trace probes" : "$(r.solver.nprobes) trace probes"
+        println(io, "  Monte Carlo error from ", probes, ": at most ", @sprintf("%.2g", ratio),
+                " standard errors (monte_carlo_errors)")
+    end
+    for effects in near_boundary(r)
+        println(io, "  ON THE BOUNDARY: the covariance of ", join(effects, ", "), " is (nearly) singular; ",
+                "standard errors do not describe the uncertainty of these parameters")
+    end
+end
+
+function describe_loglikelihood(l::LogLikelihood)
+    probes = l.trace === :exact ? "exact" :
+             @sprintf("Monte Carlo s.e. %.3g, %d probes, seed %d", l.se, l.nprobes, l.seed)
+    return @sprintf("restricted log-likelihood %.4f (%s)", l.value, probes)
+end

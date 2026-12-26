@@ -133,6 +133,9 @@ function project_out!(out::AbstractMatrix, ws::AbsorbWorkspace, B::AbstractMatri
     return project_out!(out, ws.design.projector, B, columns!(ws.coefficients, size(B, 2)))
 end
 
+# Without an absorbed design the projector is the identity.
+project_out!(out::AbstractMatrix, ::Nothing, B::AbstractMatrix) = out === B ? out : copyto!(out, B)
+
 function project_out!(out, p::DisjointProjector, B, coefficients)
     foreach_column(axes(B, 2)) do c
         disjoint_column!(view(out, :, c), view(B, :, c), view(coefficients, :, c), p.column, p.value)

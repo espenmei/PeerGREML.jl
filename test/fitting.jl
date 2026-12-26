@@ -69,7 +69,8 @@ end
 
 @testset "Model lifecycle, callbacks and warm starts" begin
     ph, K = simulated(n=120, ng=90, markers=60, seed=42)
-    solver = AIREMLSolver(trace=:stochastic, nprobes=32, seed=1)
+    # Estimates are compared to 1e-8 below, tighter than the default CG tolerance resolves.
+    solver = AIREMLSolver(trace=:stochastic, nprobes=32, seed=1, cg_reltol=1e-9)
     model = dmodel(ph, K)
     workspace = model.workspace
     @test_throws ArgumentError fit!(model, AIREMLSolver(tol=Inf))
@@ -94,27 +95,27 @@ end
     solves = Tuple{Int, Float64}[]
     records = PeerGREML.AIIteration[]
     logbuf = IOBuffer()
-    fit!(model, AIREMLSolver(trace=:stochastic, nprobes=32, seed=1, verbose=true); start=:current,
+    fit!(model, AIREMLSolver(trace=:stochastic, nprobes=32, seed=1, cg_reltol=1e-9, verbose=true); start=:current,
          on_solve=(i, r) -> push!(solves, (i, r)), on_iteration=r -> push!(records, r), io=logbuf)
     output = String(take!(logbuf))
     lines = filter(!isempty, split(output, '\n'))
     @test all(line -> occursin(r"^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] ", line), lines)
     starts = filter(line -> occursin("right-hand sides started", line), lines)
     finished = filter(line -> occursin(r": converged after \d+-\d+ CG iterations", line), lines)
-    # Three batches per AI iteration: X (p = 1), y with 32 probes, AI columns (q = 2).
-    @test length(starts) == length(finished) == 3 && length(solves) == 36
-    @test occursin("AI-REML iteration 1, X: 1 right-hand sides started", starts[1])
-    @test occursin("AI-REML iteration 1, y and 32 probes: 33 right-hand sides started", starts[2])
-    @test occursin("AI-REML iteration 1, AI columns: 2 right-hand sides started", starts[3])
-    probe_iterations = first.(solves[2:34])
-    @test occursin("after $(minimum(probe_iterations))-$(maximum(probe_iterations)) CG iterations", finished[2])
+    # Two batches per AI iteration: y with 32 probes and X (p = 1), then one AI column (q = 2, the last is derived).
+    @test length(starts) == length(finished) == 2 && length(solves) == 35
+    @test occursin("AI-REML iteration 1, X, y and 32 probes: 34 right-hand sides started", starts[1])
+    @test occursin("AI-REML iteration 1, AI columns: 1 right-hand sides started", starts[2])
+    @test occursin("35 CG solves per iteration in 2 batches", output)
+    first_batch = first.(solves[1:34])
+    @test occursin("after $(minimum(first_batch))-$(maximum(first_batch)) CG iterations", finished[1])
     for text in ("AI-REML started", "block 1: effects=direct; kernel genomic", "AI-REML iteration 1/100 finished",
                  "peak memory", "direct_variance", "convergence criterion", "AI-REML converged after 1 iterations")
         @test occursin(text, output)
     end
     @test records == model.history
 
-    warmed = fit!(dmodel(ph, K), AIREMLSolver(trace=:stochastic, nprobes=32, seed=1, cg_warm_start=true))
+    warmed = fit!(dmodel(ph, K), AIREMLSolver(trace=:stochastic, nprobes=32, seed=1, cg_reltol=1e-9, cg_warm_start=true))
     @test warmed.status === :converged
     @test warmed.parameters ≈ estimate rtol=1e-7 atol=1e-8
     @test warmed.beta ≈ beta rtol=1e-7
@@ -142,9 +143,9 @@ end
     for (data, probes) in ((ph, exact_probes(n)),
                            (two_fixed, Float64.(2 .* rand(MersenneTwister(44), Bool, n, 8) .- 1)))
         cold, hot = smodel(data, K, S), smodel(data, K, S)
-        solves = PeerGREML.ProbeSolves(data.y, probes; warm_start=true)
+        solves = PeerGREML.ProbeSolves(data, probes; warm_start=true)
         @test_throws ArgumentError score_ai!(hot.workspace, data, [0.7, 0.3, 0.2, 0.6],
-                                             PeerGREML.ProbeSolves(data.y, probes); warm_start=true)
+                                             PeerGREML.ProbeSolves(data, probes); warm_start=true)
         for theta in ([0.7, 0.3, 0.2, 0.6], [0.7, 0.3, -0.2, 0.6], [0.7, 0.3, 0.2, 0.6])
             c = score_ai!(cold.workspace, data, theta, probes; reltol=1e-10)
             h = score_ai!(hot.workspace, data, theta, solves; reltol=1e-10, warm_start=true)
@@ -162,8 +163,8 @@ end
     end
     output = String(take!(logbuf))
     starts = filter(line -> occursin("right-hand sides started", line), split(output, '\n'))
-    # Three batches in the one AI iteration; the fit ends at the point it evaluated.
-    @test length(starts) == 3
+    # Two batches in the one AI iteration; the fit ends at the point it evaluated.
+    @test length(starts) == 2
     @test occursin("correlation direct-social", output) && occursin("WITHOUT converging", output)
     @test tracked.status === :iteration_limit
     @test tracked.parameters == only(tracked.history).parameters
@@ -333,4 +334,26 @@ end
     @test model.status === :converged
     @test model.parameters ≈ exact.parameters rtol=1e-5
     @test model.beta ≈ exact.beta rtol=1e-5
+end
+
+@testset "A variance settled at zero ends the fit" begin
+    # No genetic variance in the outcome, and an estimate on the boundary. The log-Cholesky
+    # factor only approaches zero, a factor of 5 per iteration; the fit ends once the
+    # variance is negligible and its score still points to zero (it took 20 iterations
+    # to reach 1e-11 before).
+    ph, K = simulated(n=120, ng=120, markers=60, genetic_var=0.0, residual_var=1.0, seed=4)
+    model = fit!(dmodel(ph, K), AIREMLSolver(trace=:exact, cg_reltol=1e-11))
+    @test model.status === :converged && length(model.history) <= 8
+    @test 0 < model.parameters[1] < 1e-4 * model.parameters[2] && model.score[1] < 0
+    @test near_boundary(snapshot(model)) == [[:direct]]
+    # The other parameters are at the estimates of the model without the effect.
+    @test model.parameters[2] ≈ sum(abs2, ph.y .- sum(ph.y) / 120) / 119 rtol=1e-3
+    @test abs(model.score[2]) < 1e-2
+
+    # Settled: a variance below the limit with a negative score, and its covariances.
+    social = smodel(ph, K, ring_exposure(120))
+    settled(theta, score) = PeerGREML.settled_at_zero(social, theta, score, 1e-4)
+    @test settled([0.5, 1e-5, 1e-3, 0.5], [0.1, -2.0, 0.3, 0.0]) == [false, true, true, false]
+    @test !any(settled([0.5, 1e-5, 1e-3, 0.5], [0.1, 2.0, 0.3, 0.0]))    # it is to grow again
+    @test !any(settled([0.5, 1e-3, 1e-3, 0.5], [0.1, -2.0, 0.3, 0.0]))   # not yet negligible
 end

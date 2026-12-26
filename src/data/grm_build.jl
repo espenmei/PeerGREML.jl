@@ -18,7 +18,7 @@ function panel_width(n, m, T, block, memory_bytes)
 end
 
 function check_standardized(W::SnpLinAlg)
-    W.model == ADDITIVE_MODEL && W.center && W.scale && W.impute ||
+    is_standardized(W) ||
         throw(ArgumentError("expected additive, centred, scaled and imputed genotypes"))
     all(mu -> isfinite(mu) && 0 < mu < 2, W.μ) ||
         throw(ArgumentError("filter monomorphic or entirely missing markers before building the GRM"))

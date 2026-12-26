@@ -25,20 +25,11 @@ standard deviation for a per-allele effect), not association (GWAS) effects. Onl
 individuals contribute; identity-kernel blocks (residual, group) have no marker effects and
 are skipped. The model must have been fitted.
 """
-function marker_effects(model::GREMLModel; verify=true)
+function marker_effects(model::GREMLModel, supplied::Union{Nothing, AbstractMatrix}=nothing; verify=true)
     require_fitted(model)
-    return backsolve_markers(model, nothing, verify)
-end
-
-function marker_effects(model::GREMLModel, markers::AbstractMatrix; verify=true)
-    require_fitted(model)
-    return backsolve_markers(model, markers, verify)
-end
-
-function backsolve_markers(model::GREMLModel, supplied, verify)
     Py = reshape(model.workspace.Py, :, 1)
     names, vectors = Symbol[], Vector{Vector{Float64}}()
-    foreach_block(model.workspace.solver.operator.blocks) do b, offset
+    foreach_block(block_workspaces(model)) do b, offset
         W = block_markers(b.block.kernel, supplied, verify)
         isnothing(W) && return
         levels = incidence_levels!(b, Py)
@@ -70,7 +61,7 @@ end
 
 function check_marker_standardization(W)
     W isa SnpLinAlg || return nothing
-    (W.model == ADDITIVE_MODEL && W.center && W.scale && W.impute) ||
+    is_standardized(W) ||
         throw(ArgumentError("SnpLinAlg markers must use the additive model with center=true, scale=true, impute=true"))
     return nothing
 end

@@ -1,9 +1,11 @@
 """
-    Phenotypes(y, X=ones(length(y), 1); absorb=nothing)
+    Phenotypes(y, X=ones(length(y), 1); absorb=nothing, names=nothing)
 
 Outcomes `y` and a full-column-rank fixed-effect design `X`, one row per observation.
 All random-effect incidences and kernels are indexed in this row order. A zero column or
-linearly dependent columns in `X` are refused.
+linearly dependent columns in `X` are refused. `names` labels the columns of `X` in
+results and displays (by default `X[1]`, `X[2]`, ..., and `intercept` for the default
+`X`).
 
 `absorb=W` adds the columns of `W` (n x k, usually sparse) as fixed effects that are
 adjusted for but not estimated: the REML score, the information matrix, the variance
@@ -21,8 +23,9 @@ struct Phenotypes
     y::Vector{Float64}
     X::Matrix{Float64}
     absorbed::Union{Nothing, AbsorbedDesign}
+    names::Vector{String}
 
-    function Phenotypes(y::AbstractVector{<:Real}, X::AbstractMatrix{<:Real}; absorb=nothing)
+    function Phenotypes(y::AbstractVector{<:Real}, X::AbstractMatrix{<:Real}; absorb=nothing, names=nothing)
         size(X, 1) == length(y) || throw(DimensionMismatch("X must have one row per outcome"))
         all(isfinite, y) && all(isfinite, X) || throw(ArgumentError("inputs must be finite"))
         design = Matrix{Float64}(X)
@@ -36,15 +39,19 @@ struct Phenotypes
         size(X, 2) + (isnothing(absorbed) ? 0 : absorbed.rank) < length(y) ||
             throw(ArgumentError("the fixed effects leave no residual degrees of freedom"))
         check_estimable(design, absorbed)
-        return new(Vector{Float64}(y), design, absorbed)
+        labels = isnothing(names) ? ["X[$i]" for i in axes(X, 2)] : collect(String, names)
+        length(labels) == size(X, 2) && allunique(labels) ||
+            throw(ArgumentError("names must contain one unique name per column of X"))
+        return new(Vector{Float64}(y), design, absorbed, labels)
     end
 end
 
 function Phenotypes(y::AbstractVector{<:Real}; absorb=nothing)
     n = length(y)
     design = as_absorbed(absorb)
-    isnothing(design) && return Phenotypes(y, ones(n, 1))
-    return Phenotypes(y, contains_constant(design) ? zeros(n, 0) : ones(n, 1); absorb=design)
+    isnothing(design) && return Phenotypes(y, ones(n, 1); names=["intercept"])
+    contains_constant(design) && return Phenotypes(y, zeros(n, 0); absorb=design)
+    return Phenotypes(y, ones(n, 1); absorb=design, names=["intercept"])
 end
 
 nobs(p::Phenotypes) = length(p.y)

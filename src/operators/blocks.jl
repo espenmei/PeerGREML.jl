@@ -162,12 +162,8 @@ in place and in one batch, so the genotypes are passed once for all effects. The
 the only kernel products of a covariance product, trace or derivative.
 """
 function kernel_levels!(b::BlockWorkspace, X::AbstractMatrix)
-    block, w = b.block, size(X, 2)
-    levels = columns!(b.kernel_levels, neffects(block) * w)
-    for s in 1:neffects(block)
-        incidence_tmul!(view(levels, :, effect_columns(w, s)), block.incidences, s, X)
-    end
-    kernel_mul!(levels, block.kernel, levels, b.workspace)
+    levels = incidence_levels!(b, X)
+    kernel_mul!(levels, b.block.kernel, levels, b.workspace)
     return levels
 end
 
@@ -215,26 +211,37 @@ function block_mul_add!(out::AbstractMatrix, ::ResidualLikeBlock, X::AbstractMat
 end
 
 """
-Hutchinson contributions `sum_c z_c' P dV_j z_c` over the probe columns of `Z`, given
-`PZ`. Every ordered effect pair `(r, s)` adds `(Z_r' P Z) . (K Z_s' Z)` to the parameter
-of the pair, which gives a covariance both of its terms.
+Hutchinson terms `z_c' P dV_j z_c` of every probe column `c` of `Z`, given `PZ`, added to
+`traces[c, offset + j]`. Every ordered effect pair `(r, s)` adds the column products of
+`Z_r' P Z` and `K Z_s' Z` to the parameter of the pair, which gives a covariance both of
+its terms. The probes are kept apart: their mean estimates `tr(P dV_j)` and their spread
+its Monte Carlo error.
 """
-function block_traces!(traces, b::BlockWorkspace, offset, Z::AbstractMatrix, PZ::AbstractMatrix)
+function block_traces!(traces::AbstractMatrix, b::BlockWorkspace, offset, Z::AbstractMatrix, PZ::AbstractMatrix)
     block, w = b.block, size(Z, 2)
     levels = kernel_levels!(b, Z)
     projected = columns!(b.combined, w)
     for r in 1:neffects(block)
         incidence_tmul!(projected, block.incidences, r, PZ)
         for s in 1:neffects(block)
-            traces[offset + block.index[r, s]] += dot(projected, view(levels, :, effect_columns(w, s)))
+            add_column_dots!(view(traces, :, offset + block.index[r, s]), projected,
+                             view(levels, :, effect_columns(w, s)))
         end
     end
     return traces
 end
 
-function block_traces!(traces, ::ResidualLikeBlock, offset, Z::AbstractMatrix, PZ::AbstractMatrix)
-    traces[offset + 1] += dot(PZ, Z)
+function block_traces!(traces::AbstractMatrix, ::ResidualLikeBlock, offset, Z::AbstractMatrix, PZ::AbstractMatrix)
+    add_column_dots!(view(traces, :, offset + 1), PZ, Z)
     return traces
+end
+
+"""`out[c] += A[:, c]' B[:, c]` for every column."""
+function add_column_dots!(out, A, B)
+    for c in axes(A, 2)
+        out[c] += dot(view(A, :, c), view(B, :, c))
+    end
+    return out
 end
 
 """Columns `offset + j` of `D` become `dV_j * x` for this block's parameters."""

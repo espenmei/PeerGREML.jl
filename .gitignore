@@ -25,6 +25,8 @@ slurm-*.out
 # Required test fixtures and vendored SnpArrays sample data
 !/test/reference/result_v2.jld2
 !/test/reference/result_v3.jld2
+!/test/reference/result_v4.jld2
+!/test/reference/result_v5.jld2
 !/vendor/SnpArrays/data/*.bed
 !/vendor/SnpArrays/data/*.bim
 !/vendor/SnpArrays/data/*.fam

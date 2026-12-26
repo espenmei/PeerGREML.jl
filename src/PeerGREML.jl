@@ -10,6 +10,7 @@ using SnpArrays
 # The generic statistical verbs are those of StatsAPI, so they are the same functions as
 # the ones StatsBase, GLM or MixedModels export and can be used together with them.
 import StatsAPI: fit!, confint, loglikelihood, aic, bic
+import StatsAPI: coef, vcov, stderror, nobs, dof_residual, residuals, fitted
 
 export Phenotypes
 export Kernel, GenomicKernel, DenseGenomicKernel, IdentityKernel, relationship
@@ -20,6 +21,8 @@ export GREMLModel, parameter_names, effect_covariances
 export AIREMLSolver, fit!, ranef, marker_effects, genomic_values
 export GREMLResult, snapshot, save_results, load_results
 export parameter_covariance, standard_errors, near_boundary, delta_method, correlations, confint
+export monte_carlo_errors
+export coef, vcov, stderror, nobs, dof_residual, residuals, fitted
 export loglikelihood!, loglikelihood, aic, bic, likelihood_ratio
 export open_genotypes, fam_ids, load_data, group_exposure, group_incidence
 export simulate, save_simulation
@@ -42,6 +45,8 @@ include("fit/parameterization.jl")
 include("fit/progress.jl")
 include("fit/aireml.jl")
 include("results.jl")
+include("inference.jl")
+include("result_io.jl")
 include("loglikelihood.jl")
 include("ranef.jl")
 include("marker_effects.jl")

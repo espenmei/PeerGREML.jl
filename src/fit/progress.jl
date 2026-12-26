@@ -152,8 +152,9 @@ function report_start(io::IO, model, solver, theta, probes)
                  "CG reltol=$(sci(solver.cg_reltol)), CG maxiter=$(solver.cg_maxiter), " *
                  "CG warm start=$(solver.cg_warm_start)")
     print_model(io, model)
-    progress(io, "  $(p + 1 + probes + q) CG solves per iteration in $(p > 0 ? 3 : 2) batches: " *
-                 (p > 0 ? "$p for X, " : "") * "1 for y with $probes probes, $q AI columns")
+    progress(io, "  $(p + probes + q) CG solves per iteration in 2 batches: " *
+                 "y with $probes probes" * (p > 0 ? " and the $p columns of X" : "") *
+                 ", then $(q - 1) AI columns (the last is derived from them)")
     progress(io, "  starting values:")
     print_parameters(io, model, theta)
 end
@@ -166,6 +167,7 @@ function report_iteration(io::IO, model, solver, theta, score, update, step, sta
     print_parameters(io, model, theta; score, change=update.converged ? nothing : update.theta .- theta)
     names = parameter_names(model)
     notes = ["$(names[i]) step capped $(up ? "up" : "down")" for (i, up) in zip(update.capped, update.capped_up)]
+    append!(notes, "$(names[i]) settled at zero" for i in update.settled)
     update.halvings > 0 &&
         push!(notes, "step halved $(update.halvings) time(s) to limit variance changes")
     progress(io, "  convergence criterion $(sci(update.criterion)) (tol $(sci(solver.tol))); " *

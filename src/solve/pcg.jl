@@ -40,72 +40,26 @@ function update_covariance!(workspace::SolverWorkspace, theta)
     return workspace
 end
 
-"""
-One preconditioned CG step of a single right-hand side, given `q = V p`:
-
-    x += α p,   r -= α q,   p = M⁻¹ r + β p,    α = r'M⁻¹r / p'q,   β = (new r'M⁻¹r) / (old r'M⁻¹r),
-
-in two passes over the vectors. Returns `p'q`, the new `r'M⁻¹r` and the new `r'r`.
-Nothing is updated when `p'q` is not positive: `V` is then not positive definite.
-"""
-function cg_column!(x, r, p, q, dinv, rz, rr)
-    pq = 0.0
-    @inbounds @simd for k in eachindex(p, q)
-        pq += p[k] * q[k]
-    end
-    pq > 0 || return pq, rz, rr
-    alpha = rz / pq
-    rz_new, rr_new = 0.0, 0.0
-    @inbounds @simd for k in eachindex(x, r, p, q, dinv)
-        x[k] += alpha * p[k]
-        residual = r[k] - alpha * q[k]
-        r[k] = residual
-        rz_new += residual * residual * dinv[k]
-        rr_new += residual * residual
-    end
-    beta = rz_new / rz
-    @inbounds @simd for k in eachindex(r, p, dinv)
-        p[k] = r[k] * dinv[k] + beta * p[k]
-    end
-    return pq, rz_new, rr_new
-end
-
-"""First direction `p = M⁻¹ r` of one right-hand side; returns `r'M⁻¹r` and `r'r`."""
-function cg_start_column!(p, r, dinv)
-    rz, rr = 0.0, 0.0
-    @inbounds @simd for k in eachindex(p, r, dinv)
-        direction = r[k] * dinv[k]
-        p[k] = direction
-        rz += r[k] * direction
-        rr += r[k] * r[k]
-    end
-    return rz, rr
-end
-
-# The active columns are independent: column i updates only its own vectors and slots.
-function cg_step!(X, R, P, Q, dinv, active, curvature, rz, rr)
-    foreach_column(axes(Q, 2)) do i
-        curvature[i], rz[i], rr[i] = cg_column!(view(X, :, active[i]), view(R, :, i), view(P, :, i),
-                                                view(Q, :, i), dinv, rz[i], rr[i])
-    end
-    return nothing
-end
-
 """A right-hand side counts as removed by the absorbed design below this fraction of its norm."""
 const ABSORBED_ZERO_TOLERANCE = 1e-10
 
-# CG with an absorbed design `W` solves `V x + W λ = M b, W'x = 0`, whose solution is
-# `P_W b` with `P_W = V⁻¹ - V⁻¹W(W'V⁻¹W)⁻W'V⁻¹`. It is CG for `M V M` with the
-# preconditioner `M D⁻¹ M` on the complement of the column space of `W`, where both are
-# positive definite: `x`, `r` and `p` stay in that space, `r = M (b - V x)`.
+# CG is written once, for a projector `M`. With an absorbed design `W` it solves
+# `V x + W λ = M b, W'x = 0`, whose solution is `P_W b` with
+# `P_W = V⁻¹ - V⁻¹W(W'V⁻¹W)⁻W'V⁻¹`. That is CG for `M V M` with the preconditioner
+# `M D⁻¹ M` on the complement of the column space of `W`, where both are positive
+# definite: `x`, `r` and `p` stay in that space, `r = M (b - V x)`. Without an absorbed
+# design `M` is the identity (`project_out!` with `nothing` does nothing), and this is
+# ordinary CG for `V` with the diagonal preconditioner `D`.
 
 """
 `out = M B`, applied twice. One application leaves a rounding residue of the part of `B`
 in the column space of `W`, relative to `norm(b)` rather than `norm(M b)`; a right-hand
 side that lies mostly in that space (a covariate or outcome with a large level) could
-then not reach its tolerance. Residuals are formed from this, never from `B`.
+then not reach its tolerance. Residuals are formed from this, never from `B`. Without an
+absorbed design it is `B` itself, and `out` is not used.
 """
 projected_rhs!(out, absorbed, B) = project_out!(project_out!(out, absorbed, B), absorbed, out)
+projected_rhs!(out, ::Nothing, B) = B
 
 """`z = D⁻¹ r` for one column."""
 function scaled_residual!(z, r, dinv)
@@ -126,7 +80,7 @@ function residual_products(r, z)
 end
 
 """First directions `P = M D⁻¹ R` of the active columns, with their `r'z` and `r'r`."""
-function absorbed_start!(P, R, dinv, rz, rr, absorbed)
+function cg_start!(P, R, dinv, rz, rr, absorbed)
     foreach_column(i -> scaled_residual!(view(P, :, i), view(R, :, i), dinv), axes(R, 2))
     project_out!(P, absorbed, P)
     foreach_column(axes(R, 2)) do i
@@ -136,10 +90,11 @@ function absorbed_start!(P, R, dinv, rz, rr, absorbed)
 end
 
 """
-`x += α p` and `r -= α q` of one column, given `q = M V p`; `q` is overwritten with
-`D⁻¹ r`. Returns `p'q` and the new `r'r`. Nothing is updated when `p'q` is not positive.
+`x += α p` and `r -= α q` of one column, given `q = M V p` and `α = r'z / p'q`; `q` is
+overwritten with `D⁻¹ r`. Returns `p'q` and the new `r'r`. Nothing is updated when `p'q`
+is not positive: `V` is then not positive definite.
 """
-function absorbed_update!(x, r, p, q, dinv, rz, rr)
+function cg_update!(x, r, p, q, dinv, rz, rr)
     pq = 0.0
     @inbounds @simd for k in eachindex(p, q)
         pq += p[k] * q[k]
@@ -157,8 +112,8 @@ function absorbed_update!(x, r, p, q, dinv, rz, rr)
     return pq, rr_new
 end
 
-"""`p = z + β p` of one column, given `z = M D⁻¹ r`; returns the new `r'z`."""
-function absorbed_direction!(p, r, z, rz)
+"""`p = z + β p` of one column, given `z = M D⁻¹ r` and `β = (new r'z) / (old r'z)`; returns the new `r'z`."""
+function cg_direction!(p, r, z, rz)
     rz_new = 0.0
     @inbounds @simd for k in eachindex(r, z)
         rz_new += r[k] * z[k]
@@ -170,18 +125,19 @@ function absorbed_direction!(p, r, z, rz)
     return rz_new
 end
 
-# One step of the active columns with an absorbed design, given `Q = V P`. `Q` is the
-# only extra operand: it holds `M V P`, then `D⁻¹ R`, then `M D⁻¹ R`.
-function absorbed_step!(X, R, P, Q, dinv, active, curvature, rz, rr, absorbed)
+# One step of the active columns, given `Q = V P`. The columns are independent: column i
+# updates only its own vectors and slots. `Q` is the only extra operand: it holds
+# `M V P`, then `D⁻¹ R`, then `M D⁻¹ R`.
+function cg_step!(X, R, P, Q, dinv, active, curvature, rz, rr, absorbed)
     project_out!(Q, absorbed, Q)
     foreach_column(axes(Q, 2)) do i
-        curvature[i], rr[i] = absorbed_update!(view(X, :, active[i]), view(R, :, i), view(P, :, i),
-                                               view(Q, :, i), dinv, rz[i], rr[i])
+        curvature[i], rr[i] = cg_update!(view(X, :, active[i]), view(R, :, i), view(P, :, i),
+                                         view(Q, :, i), dinv, rz[i], rr[i])
     end
     all(i -> curvature[i] > 0, axes(Q, 2)) || return nothing
     project_out!(Q, absorbed, Q)
     foreach_column(axes(Q, 2)) do i
-        rz[i] = absorbed_direction!(view(P, :, i), view(R, :, i), view(Q, :, i), rz[i])
+        rz[i] = cg_direction!(view(P, :, i), view(R, :, i), view(Q, :, i), rz[i])
     end
     return nothing
 end
@@ -223,13 +179,11 @@ function cg_solve!(X::AbstractMatrix, B::AbstractMatrix, ws::SolverWorkspace;
     report(:start; active=w, iterations=0, residual=NaN, converged=false)
 
     bnorm = [norm(view(B, :, c)) for c in 1:w]
-    rhs = B
-    if !isnothing(absorbed)
-        rhs = projected_rhs!(columns!(ws.q, w), absorbed, B)
-        for c in 1:w
-            projected = norm(view(rhs, :, c))
-            bnorm[c] = projected > ABSORBED_ZERO_TOLERANCE * bnorm[c] ? projected : 0.0
-        end
+    # `M B`, in `ws.q` with an absorbed design and `B` itself without one.
+    rhs = projected_rhs!(columns!(ws.q, w), absorbed, B)
+    for c in 1:w
+        projected = norm(view(rhs, :, c))
+        bnorm[c] = projected > ABSORBED_ZERO_TOLERANCE * bnorm[c] ? projected : 0.0
     end
     warm_start || fill!(X, 0)
     iterations, done = zeros(Int, w), falses(w)
@@ -251,22 +205,16 @@ function cg_solve!(X::AbstractMatrix, B::AbstractMatrix, ws::SolverWorkspace;
         copyto!(view(R, :, i), view(rhs, :, c))
     end
     if warm_start && na > 0
-        isnothing(absorbed) || project_out!(X, absorbed, X)
+        project_out!(X, absorbed, X)
         VX = columns!(ws.q, w)
         mul!(VX, op, X)
         for (i, c) in enumerate(active)
             view(R, :, i) .-= view(VX, :, c)
         end
-        isnothing(absorbed) || project_out!(R, absorbed, R)
+        project_out!(R, absorbed, R)
     end
     curvature, rz, rr = ones(na), zeros(na), zeros(na)
-    if isnothing(absorbed)
-        foreach_column(1:length(active)) do i
-            rz[i], rr[i] = cg_start_column!(view(P, :, i), view(R, :, i), dinv)
-        end
-    else
-        absorbed_start!(P, R, dinv, rz, rr, absorbed)
-    end
+    cg_start!(P, R, dinv, rz, rr, absorbed)
 
     it, last_report = 0, started
     while true
@@ -298,11 +246,7 @@ function cg_solve!(X::AbstractMatrix, B::AbstractMatrix, ws::SolverWorkspace;
         it += 1
         Q = columns!(ws.q, na)
         mul!(Q, op, view(P, :, 1:na))
-        if isnothing(absorbed)
-            cg_step!(X, R, P, Q, dinv, active, curvature, rz, rr)
-        else
-            absorbed_step!(X, R, P, Q, dinv, active, curvature, rz, rr, absorbed)
-        end
+        cg_step!(X, R, P, Q, dinv, active, curvature, rz, rr, absorbed)
         flat = findfirst(i -> !(curvature[i] > 0), 1:na)
         isnothing(flat) || error("CG stopped at iteration $it: the covariance is not positive " *
             "definite, or not finite, along a search direction (p'Vp = $(curvature[flat])). " *
@@ -314,15 +258,10 @@ function cg_solve!(X::AbstractMatrix, B::AbstractMatrix, ws::SolverWorkspace;
 
     # A recursive residual can drift from the true one; require both to pass.
     Rt = columns!(ws.q, w)
-    if isnothing(absorbed)
-        mul!(Rt, op, X)
-        Rt .= B .- Rt
-    else
-        project_out!(X, absorbed, X)
-        mul!(Rt, op, X)
-        Rt .= projected_rhs!(columns!(ws.r, w), absorbed, B) .- Rt
-        project_out!(Rt, absorbed, Rt)
-    end
+    project_out!(X, absorbed, X)
+    mul!(Rt, op, X)
+    Rt .= projected_rhs!(columns!(ws.r, w), absorbed, B) .- Rt
+    project_out!(Rt, absorbed, Rt)
     residuals = [iszero(bnorm[c]) ? 0.0 : norm(view(Rt, :, c)) / bnorm[c] for c in 1:w]
     converged = done .& (residuals .<= reltol)
     report(:finished; active=count(!, converged), iterations=maximum(iterations; init=0),

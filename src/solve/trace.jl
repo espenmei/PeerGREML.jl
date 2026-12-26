@@ -38,44 +38,54 @@ trace_probes(n, solver) =
     fill_trace_probes!(Matrix{Float64}(undef, n, probe_count(n, solver)), solver)
 
 """
-    ProbeSolves(y, probes; warm_start=false)
-    ProbeSolves(y, solver)
+    ProbeSolves(phenotypes, probes; warm_start=false)
+    ProbeSolves(phenotypes, solver)
 
-The batched right-hand sides `[y probes]` with their projections `P [y probes]`. With
-`warm_start` (the solver's `cg_warm_start`) the solutions `V⁻¹ [y probes]`
-(`P_W [y probes]` with an absorbed design) are also kept across iterations as initial
-guesses; otherwise each solve is projected in place. Memory: two `n x (1 + nprobes)`
-matrices, three with warm starts. With a solver, the probes are generated directly in
-the right-hand side.
+The right-hand sides of the first CG batch of a REML evaluation, `[y probes X]`, with
+their solutions and projections. The columns of `X` are solved together with the
+outcomes and the probes, so they share every covariance product. With `warm_start` (the
+solver's `cg_warm_start`) the solutions `V⁻¹ [y probes X]` (`P_W [y probes X]` with an
+absorbed design) are kept across iterations as initial guesses; otherwise the outcome
+and probe columns are projected in place. Memory: two `n x (1 + nprobes + p)` matrices,
+three with warm starts. With a solver, the probes are generated directly in the
+right-hand side.
 """
 mutable struct ProbeSolves
     rhs::Matrix{Float64}
     solutions::Matrix{Float64}  # the same array as `projected` without warm starts
-    projected::Matrix{Float64}
+    projected::Matrix{Float64}  # `P [y probes]`; the columns of `X` are not projected
+    nprobes::Int
     initialized::Bool
 end
 
-function ProbeSolves(rhs::Matrix{Float64}, warm_start::Bool)
+function ProbeSolves(rhs::Matrix{Float64}, nprobes::Int, warm_start::Bool)
     projected = zeros(size(rhs))
-    return ProbeSolves(rhs, warm_start ? zeros(size(rhs)) : projected, projected, false)
+    return ProbeSolves(rhs, warm_start ? zeros(size(rhs)) : projected, projected, nprobes, false)
 end
 
-function ProbeSolves(y::AbstractVector, solver)
+function ProbeSolves(phenotypes::Phenotypes, solver)
+    y, X = phenotypes.y, phenotypes.X
     n = length(y)
     p = probe_count(n, solver)
     p > 0 || throw(DimensionMismatch("probes must have at least one column"))
-    rhs = Matrix{Float64}(undef, n, 1 + p)
+    rhs = Matrix{Float64}(undef, n, 1 + p + size(X, 2))
     copyto!(view(rhs, :, 1), y)
-    fill_trace_probes!(view(rhs, :, 2:(1+p)), solver)
-    return ProbeSolves(rhs, solver.cg_warm_start)
+    fill_trace_probes!(view(rhs, :, 2:(1 + p)), solver)
+    copyto!(view(rhs, :, (2 + p):size(rhs, 2)), X)
+    return ProbeSolves(rhs, p, solver.cg_warm_start)
 end
 
-function ProbeSolves(y::AbstractVector, probes::AbstractMatrix; warm_start::Bool=false)
-    size(probes, 1) == length(y) && size(probes, 2) > 0 ||
+function ProbeSolves(phenotypes::Phenotypes, probes::AbstractMatrix; warm_start::Bool=false)
+    size(probes, 1) == nobs(phenotypes) && size(probes, 2) > 0 ||
         throw(DimensionMismatch("probes must have n rows and at least one column"))
-    return ProbeSolves(Matrix{Float64}(hcat(y, probes)), warm_start)
+    rhs = Matrix{Float64}(hcat(phenotypes.y, probes, phenotypes.X))
+    return ProbeSolves(rhs, size(probes, 2), warm_start)
 end
 
-nprobes(s::ProbeSolves) = size(s.rhs, 2) - 1
-probe_columns(s::ProbeSolves) = 2:size(s.rhs, 2)
+nprobes(s::ProbeSolves) = s.nprobes
+"""Columns of the outcome and the probes, which are projected."""
+outcome_columns(s::ProbeSolves) = 1:(1 + s.nprobes)
+probe_columns(s::ProbeSolves) = 2:(1 + s.nprobes)
+"""Columns of the fixed-effect design `X`."""
+fixed_columns(s::ProbeSolves) = (2 + s.nprobes):size(s.rhs, 2)
 keeps_solutions(s::ProbeSolves) = s.solutions !== s.projected

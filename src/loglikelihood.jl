@@ -142,7 +142,7 @@ function loglikelihood!(model::GREMLModel; trace::Symbol=fitted_solver(model).tr
     ws.solver.operator.theta == model.parameters ||
         throw(ArgumentError("the workspace is no longer at the estimates of the model; refit it"))
     started = time()
-    settings = AIREMLSolver(; trace, nprobes, seed)
+    settings = (; trace, nprobes, seed)
     p = size(ph.X, 2)
     estimate = lanczos_logdet(ws, settings; tol, maxiter)
     w = length(estimate.values)

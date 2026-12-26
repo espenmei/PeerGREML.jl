@@ -44,7 +44,7 @@ function benchmark_evaluation(sim, kernel, result)
     op = model.workspace.solver.operator
     mul!(view(product, :, 1:1), op, view(operands, :, 1:1))
     product_times = [@elapsed mul!(product, op, operands) for _ in 1:3]
-    probes = PeerGREML.ProbeSolves(sim.phenotypes.y, result.solver)
+    probes = PeerGREML.ProbeSolves(sim.phenotypes, result.solver)
     iterations, residuals = Int[], Float64[]
     record(i, r) = (push!(iterations, i); push!(residuals, r))
     GC.gc()
