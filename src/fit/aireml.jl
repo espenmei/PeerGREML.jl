@@ -128,6 +128,7 @@ function fit!(model::GREMLModel, solver::AIREMLSolver=AIREMLSolver();
     empty!(model.diagnostics)
     model.solver = solver
     model.status = :failed
+    model.loglikelihood = nothing
     try
         for iteration in 1:solver.maxiter
             iteration_started = time()

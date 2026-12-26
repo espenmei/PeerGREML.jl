@@ -6,6 +6,17 @@ const FitDiagnostic = @NamedTuple{iteration::Int, elapsed::Float64, beta::Vector
                                   cg::CGDiagnostics, step::Float64, halvings::Int,
                                   capped::Vector{Int}, next_parameters::Vector{Float64},
                                   information::Matrix{Float64}}
+"""
+A restricted log-likelihood computed by `loglikelihood!`: its `value` and Monte Carlo
+standard error `se` (zero with exact probes), the log-determinant term `logdet` it was
+estimated from, and the settings used (`trace`, `nprobes`, `seed`, Lanczos `tol` and the
+`lanczos_steps` taken), with the time in seconds. `probe_values` are the estimates of
+`z' log(V) z` of the individual probes, whose mean is `logdet`: two models computed with
+the same probes are compared probe by probe (`likelihood_ratio`).
+"""
+const LogLikelihood = @NamedTuple{value::Float64, se::Float64, logdet::Float64, trace::Symbol,
+                                  nprobes::Int, seed::Int, tol::Float64, lanczos_steps::Int,
+                                  elapsed::Float64, probe_values::Vector{Float64}}
 
 """
     GREMLModel(phenotypes, blocks::VarianceBlock...)
@@ -22,6 +33,8 @@ where `S[i, j]` is the exposure of observation `i` to individual `j`'s social ef
 After a fit, `parameters`, `beta`, `score`, `information` (the average-information
 matrix) and `beta_covariance` (`(X'V⁻¹X)⁻¹`) all refer to the same point: the last one
 evaluated. `snapshot(model)` copies them, without data, for saving and later inference.
+A fit never computes the likelihood: `loglikelihood!(model)` does, on request, and keeps
+it in `model.loglikelihood` until the next `fit!`.
 
 Fixed effects absorbed with `Phenotypes(y, X; absorb=W)` are adjusted for in all of
 these but have no coefficients: `beta` and `beta_covariance` belong to the columns of `X`.
@@ -41,6 +54,7 @@ mutable struct GREMLModel{B<:Tuple, W}
     elapsed::Union{Nothing,Float64}
     cg_total::Union{Nothing,CGDiagnostics}
     status::Symbol
+    loglikelihood::Union{Nothing,LogLikelihood}
 end
 
 function GREMLModel(phenotypes::Phenotypes, blocks::VarianceBlock...)
@@ -55,7 +69,7 @@ function GREMLModel(phenotypes::Phenotypes, blocks::VarianceBlock...)
     workspace = REMLWorkspace(phenotypes, all_blocks)
     return GREMLModel(phenotypes, all_blocks, workspace, fill(NaN, q), fill(NaN, p), fill(NaN, q),
                       fill(NaN, q, q), fill(NaN, p, p), AIIteration[], FitDiagnostic[],
-                      nothing, nothing, nothing, :unfitted)
+                      nothing, nothing, nothing, :unfitted, nothing)
 end
 
 parameter_names(model::GREMLModel) = reduce(vcat, [parameter_names(b) for b in model.blocks])

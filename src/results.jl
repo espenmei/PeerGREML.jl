@@ -30,10 +30,14 @@ convergence whatever the Monte Carlo error. The inverse information is the usual
 large-sample covariance of the variance components at a converged interior estimate; it
 is not a valid description of the uncertainty of an estimate on the boundary (a variance
 near zero, a correlation of ±1), and it does not include the Monte Carlo error of
-stochastic traces. `beta_covariance` treats the variance components as known. No
-likelihood value is computed, so inference is by Wald statistics; a null hypothesis that
-puts a variance at zero is itself on the boundary, where estimate / standard error is
-not standard normal.
+stochastic traces. `beta_covariance` treats the variance components as known. A null
+hypothesis that puts a variance at zero is itself on the boundary, where estimate /
+standard error is not standard normal.
+
+- `loglikelihood`: the restricted log-likelihood with its Monte Carlo standard error and
+  settings, if `loglikelihood!(model)` was called before the snapshot, otherwise
+  `nothing`. A fit never computes it. `loglikelihood(result)`, `aic(result)` and
+  `bic(result)` read it.
 """
 struct GREMLResult
     parameter_names::Vector{String}
@@ -55,6 +59,7 @@ struct GREMLResult
     cg_total::Union{Nothing,CGDiagnostics}
     backend::Union{Nothing,Symbol}
     metadata::Dict{String,String}
+    loglikelihood::Union{Nothing,LogLikelihood}
 end
 
 """
@@ -254,10 +259,17 @@ function Base.show(io::IO, ::MIME"text/plain", r::GREMLResult)
     r.n_absorbed > 0 &&
         println(io, "  absorbed fixed effects of rank $(r.n_absorbed): adjusted for, no coefficients")
     converged || println(io, "  NOT CONVERGED: these are the parameters of the last evaluation, not estimates")
+    isnothing(r.loglikelihood) || println(io, "  ", describe_loglikelihood(r.loglikelihood))
     for effects in near_boundary(r)
         println(io, "  ON THE BOUNDARY: the covariance of ", join(effects, ", "), " is (nearly) singular; ",
                 "standard errors do not describe the uncertainty of these parameters")
     end
+end
+
+function describe_loglikelihood(l::LogLikelihood)
+    probes = l.trace === :exact ? "exact" :
+             @sprintf("Monte Carlo s.e. %.3g, %d probes, seed %d", l.se, l.nprobes, l.seed)
+    return @sprintf("restricted log-likelihood %.4f (%s)", l.value, probes)
 end
 
 function require_fitted(model::GREMLModel)
@@ -270,10 +282,10 @@ end
     snapshot(model; fixed_names, metadata, solver)
 
 Copy the statistical fit of a model into a `GREMLResult`: estimates, score, information
-matrix, fixed-effect covariance, solver settings, history and diagnostics, without
-retaining inputs or workspaces. Optionally label the columns of `X` and supply
-string-to-string metadata (e.g. trait, units, dataset version). An explicit solver must
-match the fitted one.
+matrix, fixed-effect covariance, solver settings, history and diagnostics (and the
+log-likelihood, if `loglikelihood!` computed one), without retaining inputs or workspaces.
+Optionally label the columns of `X` and supply string-to-string metadata (e.g. trait,
+units, dataset version). An explicit solver must match the fitted one.
 """
 function snapshot(model::GREMLModel; solver::Union{Nothing, AIREMLSolver}=nothing,
                   fixed_names=nothing, metadata=Dict{String,String}())
@@ -293,10 +305,11 @@ function snapshot(model::GREMLModel; solver::Union{Nothing, AIREMLSolver}=nothin
                        model.status, nobs(model.phenotypes), p, isnothing(absorbed) ? 0 : absorbed.rank,
                        blocks, model.solver,
                        deepcopy(model.history), deepcopy(model.diagnostics), model.elapsed,
-                       model.cg_total, on_device ? :gpu : :cpu, Dict{String,String}(metadata))
+                       model.cg_total, on_device ? :gpu : :cpu, Dict{String,String}(metadata),
+                       model.loglikelihood)
 end
 
-const RESULT_VERSION = 4
+const RESULT_VERSION = 5
 
 """
     save_results(result, filename)
@@ -313,8 +326,9 @@ end
     load_results(filename)
 
 Load a `GREMLResult` from a trusted JLD2 file. Results saved by earlier versions are
-converted: none has an absorbed design, and those before version 3 have no fixed-effect
-covariance, and an information matrix and score only for a converged AI-REML fit.
+converted: none has a log-likelihood, those before version 4 have no absorbed design, and
+those before version 3 have no fixed-effect covariance, and an information matrix and
+score only for a converged AI-REML fit.
 """
 function load_results(filename::AbstractString)
     version = jldopen(filename, "r") do f
@@ -344,12 +358,14 @@ function earlier_diagnostics(old)
 end
 
 function JLD2.rconvert(::Type{GREMLResult}, old::NamedTuple)
-    # Version 3 lacks only the rank of an absorbed design, which it could not have.
+    # Version 4 lacks only the log-likelihood; version 3 also the rank of an absorbed
+    # design, which it could not have.
     hasproperty(old, :beta_covariance) &&
         return GREMLResult(old.parameter_names, old.parameters, old.score, old.information,
                            old.fixed_names, old.beta, old.beta_covariance, old.status, old.n_obs,
-                           old.n_fixed, 0, old.blocks, old.solver, old.history, old.diagnostics,
-                           old.elapsed, old.cg_total, old.backend, old.metadata)
+                           old.n_fixed, hasproperty(old, :n_absorbed) ? old.n_absorbed : 0,
+                           old.blocks, old.solver, old.history, old.diagnostics,
+                           old.elapsed, old.cg_total, old.backend, old.metadata, nothing)
     field(name, default) = hasproperty(old, name) ? getproperty(old, name) : default
     solver = old.solver isa AIREMLSolver ? old.solver : nothing
     history = convert(Vector{AIIteration}, old.history)
@@ -364,5 +380,5 @@ function JLD2.rconvert(::Type{GREMLResult}, old::NamedTuple)
                        old.status, old.n_obs, old.n_fixed, 0, field(:blocks, BlockDescription[]),
                        solver, history, diagnostics, field(:elapsed, nothing),
                        field(:cg_total, nothing), field(:backend, nothing),
-                       field(:metadata, Dict{String,String}()))
+                       field(:metadata, Dict{String,String}()), nothing)
 end

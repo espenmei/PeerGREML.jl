@@ -79,6 +79,8 @@ function Base.show(io::IO, ::MIME"text/plain", model::GREMLModel)
     if model.status in (:converged, :iteration_limit)
         println(io, "  parameters at the last evaluation:")
         show_parameter_table(io, parameter_names(model), model.parameters)
+        isnothing(model.loglikelihood) ||
+            println(io, "  ", describe_loglikelihood(model.loglikelihood))
         status_hint = model.status === :converged ? "snapshot(model) to save for inference" :
                       "did NOT converge; inspect model.history before relying on these"
         print(io, "  ", status_hint)

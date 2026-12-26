@@ -651,12 +651,13 @@ were evaluated, so everything it reports refers to that one point.
 | `history` | parameters, score and criterion at every evaluation |
 | `diagnostics` | per evaluation: seconds, fixed effects, CG work, step, capped parameters, halvings, next parameters, information matrix |
 | `elapsed`, `cg_total` | total time and CG work |
+| `loglikelihood` | the restricted log-likelihood, if `loglikelihood!(model)` was called before the snapshot (otherwise `nothing`): see "Model comparison" |
 
 It holds no outcomes, genotypes, relationship matrices or workspaces, so a file is some
 tens of kilobytes and contains no individual-level data. `save_results(result, filename)` and
 `load_results(filename)` round-trip it; files written by earlier versions still load
-(without an absorbed design, and before format version 3 without a fixed-effect
-covariance). The default coefficient labels are `X[1]`, `X[2]`, etc.
+(without a log-likelihood, before version 4 without an absorbed design, and before
+version 3 without a fixed-effect covariance). The default coefficient labels are `X[1]`, `X[2]`, etc.
 
 ```julia
 result = load_results("social.jld2")
@@ -694,8 +695,8 @@ What these support, and what they do not:
   probes. It is near zero at convergence whatever the Monte Carlo error, which the
   information matrix does not include either: compare a few probe counts and seeds.
 - `beta_covariance` treats the variance components as known.
-- No likelihood value is computed (it would need `log det V`), so there are Wald
-  statistics but no likelihood-ratio tests.
+- A fit computes no likelihood value (it needs `log det V`, which AI-REML does not).
+  For comparing models, compute it on request: see "Model comparison" below.
 - Predictions of the random effects need the data again; they are not stored.
 
 These are reports of completed runs, including iteration-limit exits, not crash
@@ -706,6 +707,64 @@ definitions), check `parameter_names(model) == result.parameter_names`, then use
 `start=last(result.diagnostics).next_parameters` continues from the last update without
 repeating the last evaluation. Save the previous snapshot first if you need both
 histories.
+
+### Model comparison: log-likelihood, AIC and BIC
+
+The restricted log-likelihood is **never computed unless you ask for it**. AI-REML works
+from the score and the average information, so a fit does not need it; it is for comparing
+models only. `loglikelihood!(model)` computes it at the estimates of a converged fit and
+stores it in the model; everything else only reads the stored value, and is an error
+without one.
+
+```julia
+fit!(direct, solver); fit!(social, solver)
+loglikelihood!(direct)             # compute and store: (; value, se, ...)
+loglikelihood!(social)             # same probes by default (those of the solver)
+
+loglikelihood(social)              # the stored value; never computes
+aic(social), bic(social)           # -2 logL + 2q, -2 logL + q log(n - p); lower is better
+likelihood_ratio(social, direct)   # (; statistic = 2 ΔlogL, se, paired)
+snapshot(social)                   # the result keeps the stored log-likelihood
+```
+
+$$
+-2\log L = \log\det V + \log\det(X^\top V^{-1}X) + y^\top P y + (n-p)\log 2\pi
+$$
+
+`y'Py` and `X'V⁻¹X` are left by the fit, so the cost is `log det V`. It is estimated by
+stochastic Lanczos quadrature: `tr log V` is the mean of `z' log(V) z` over the probes,
+each from its own Lanczos recursion, and all probes share one covariance product per step
+(as the columns of a CG batch do). There are no CG solves. A new `fit!` discards the
+stored value. `q` counts the covariance parameters and `n - p` are the residual degrees of
+freedom (fixed effects, estimated or absorbed, are not counted).
+
+For 8,000 observations (6,000 genotyped, 4,000 markers, 64 probes, four threads) it took
+20 Lanczos steps: 2.4 s for the direct model and 5.9 s for the social model, against 7.0
+and 9.9 s for one REML evaluation of each.
+
+What a comparison needs:
+
+- **The same outcomes, fixed effects and absorbed design.** REML likelihoods of models with
+  different fixed effects are not comparable. The variance blocks may differ.
+- **The same probes** (`seed` and `nprobes`) for both models. Each value has a Monte Carlo
+  standard error `se`, which can be large relative to a likelihood-ratio statistic: in the
+  example above it was about 4 for each log-likelihood. With the same probes most of that
+  error is shared and cancels in the difference: `likelihood_ratio` then compares probe by
+  probe and reports the error of the difference itself. Over four seeds the statistic
+  `2 ΔlogL` of the example ranged from 6.1 to 7.9 with shared probes; with different seeds
+  for the two models it would carry the full error of both. If the statistic is not large
+  relative to its `se`, use more probes; the same applies to a difference in AIC or BIC.
+- `trace=:exact` has no Monte Carlo error and is for small validation problems.
+- `likelihood_ratio` gives a statistic, not a p-value. A reduced model that puts a variance
+  at zero is on the boundary, where the statistic is not chi-squared with the usual degrees
+  of freedom (for one variance, a 50:50 mixture of 0 and chi-squared(1)). The models must be
+  nested.
+- With an absorbed design the likelihood is that of the full design `[X W]`, up to a
+  constant that depends only on the absorbed design (it enters through an orthonormal basis
+  of its column space), so comparisons between models with the same `Phenotypes` are
+  unaffected.
+
+The tests compare the value with a dense reference, with and without an absorbed design.
 
 ### Peers without outcomes
 
@@ -796,6 +855,7 @@ src/operators/            Scratch, Kernel, Incidence, VarianceBlock, CovarianceO
 src/solve/                batched preconditioned CG, trace probes
 src/fit/                  AIREMLSolver, GREMLModel, REML score/AI, AI-REML update and fit, progress
 src/results.jl            GREMLResult: the saved statistical fit and its inference helpers
+src/loglikelihood.jl      restricted log-likelihood on request (Lanczos log-determinant), AIC, BIC
 src/simulation.jl         simulate, save_simulation
 ext/PeerGREMLCUDAExt.jl   hybrid GPU genotype products
 scripts/                  simulate, fit_direct, build_grm, social_fit (cluster driver), benchmarks

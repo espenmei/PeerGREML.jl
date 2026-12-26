@@ -17,6 +17,7 @@ export GREMLModel, parameter_names, effect_covariances
 export AIREMLSolver, fit!, ranef, marker_effects, genomic_values
 export GREMLResult, snapshot, save_results, load_results
 export parameter_covariance, standard_errors, near_boundary, delta_method, correlations, confint
+export loglikelihood!, loglikelihood, aic, bic, likelihood_ratio
 export open_genotypes, fam_ids, load_data, group_exposure, group_incidence
 export simulate, save_simulation
 export cuda_kernel
@@ -38,6 +39,7 @@ include("fit/parameterization.jl")
 include("fit/progress.jl")
 include("fit/aireml.jl")
 include("results.jl")
+include("loglikelihood.jl")
 include("ranef.jl")
 include("marker_effects.jl")
 include("data/genotypes.jl")
